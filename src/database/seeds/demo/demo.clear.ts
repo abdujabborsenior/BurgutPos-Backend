@@ -27,6 +27,7 @@ const say = (message: string) => process.stdout.write(`[demo] ${message}\n`);
 /** Everything the restaurant works with — wiped in one statement. */
 const TABLES = [
   'table_drafts',
+  'expenses',
   'audit_events',
   'login_events',
   'order_prints',

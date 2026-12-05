@@ -33,6 +33,10 @@ export interface ShiftAggregates {
   cashPayments: number;
   cashIn: number;
   cashOut: number;
+  /** «Расходы» paid out of the drawer: расход компании in cash and расход шефа. */
+  cashExpenses: number;
+  /** Every live expense of the shift by kind (cash or not). */
+  expenses: { kind: string; count: number; amount: number }[];
   payments: { methodId: number; name: string; type: string; amount: number }[];
   byType: { type: string; count: number; total: number }[];
 }
@@ -173,6 +177,19 @@ export class ShiftsRepository extends BaseRepository<Shift> {
          FROM cash_operations WHERE shift_id = $1`,
       [shiftId],
     );
+    const expenses = await this.query<{
+      kind: string;
+      count: number;
+      amount: string;
+      cash: string;
+    }>(
+      `SELECT e.kind, COUNT(*)::int AS count, COALESCE(SUM(e.amount), 0) AS amount,
+              COALESCE(SUM(e.amount) FILTER (WHERE m.type = 'CASH'), 0) AS cash
+         FROM expenses e LEFT JOIN payment_methods m ON m.id = e.method_id
+        WHERE e.shift_id = $1 AND e.cancelled_at IS NULL
+        GROUP BY e.kind ORDER BY e.kind`,
+      [shiftId],
+    );
     const byType = await this.query<{
       type: string;
       count: number;
@@ -206,6 +223,12 @@ export class ShiftsRepository extends BaseRepository<Shift> {
         .reduce((sum, p) => sum + p.amount, 0),
       cashIn: Number(cash?.cash_in ?? 0),
       cashOut: Number(cash?.cash_out ?? 0),
+      cashExpenses: expenses.reduce((sum, row) => sum + Number(row.cash), 0),
+      expenses: expenses.map((row) => ({
+        kind: row.kind,
+        count: Number(row.count),
+        amount: Number(row.amount),
+      })),
       payments: paymentRows,
       byType: byType.map((row) => ({
         type: row.type,

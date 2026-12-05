@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, In } from 'typeorm';
+import { PaymentMethodType } from '../../../common/constants/enums';
 import type { ArchiveStatus } from '../../../common/dto/pagination-query.dto';
 import { BaseRepository } from '../../../database/base.repository';
 import { PaymentMethod } from '../entities/payment-method.entity';
@@ -54,12 +55,22 @@ export class PaymentMethodsRepository extends BaseRepository<PaymentMethod> {
     return (await qb.getCount()) > 0;
   }
 
+  /** Payments and «Расходы» made with the method — such a method stays (archived). */
   async countPayments(methodId: number): Promise<number> {
     const [row] = await this.query<{ count: number }>(
-      'SELECT COUNT(*)::int AS count FROM payments WHERE method_id = $1',
+      `SELECT (SELECT COUNT(*) FROM payments WHERE method_id = $1)
+            + (SELECT COUNT(*) FROM expenses WHERE method_id = $1) AS count`,
       [methodId],
     );
     return Number(row?.count ?? 0);
+  }
+
+  /** The first active cash method (by sort order) — where the boss's meal is booked. */
+  findActiveCash(): Promise<PaymentMethod | null> {
+    return this.repo.findOne({
+      where: { isActive: true, type: PaymentMethodType.Cash },
+      order: { sortOrder: 'ASC', id: 'ASC' },
+    });
   }
 
   countActive(): Promise<number> {

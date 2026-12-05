@@ -1,5 +1,6 @@
 import {
   DishUnit,
+  ExpenseKind,
   IngredientUnit,
   OrderStatus,
   OrderType,
@@ -44,6 +45,7 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   [OrderStatus.Paid]: 'Оплачен',
   [OrderStatus.Cancelled]: 'Отменён',
   [OrderStatus.Merged]: 'Объединён',
+  [OrderStatus.Expense]: 'Расход сотрудника',
 };
 
 export const PAYMENT_TYPE_LABELS: Record<PaymentMethodType, string> = {
@@ -51,4 +53,10 @@ export const PAYMENT_TYPE_LABELS: Record<PaymentMethodType, string> = {
   [PaymentMethodType.Card]: 'Карта',
   [PaymentMethodType.Online]: 'Онлайн',
   [PaymentMethodType.Other]: 'Другое',
+};
+
+export const EXPENSE_KIND_LABELS: Record<ExpenseKind, string> = {
+  [ExpenseKind.Company]: 'Расход компании',
+  [ExpenseKind.Staff]: 'Расход сотрудника',
+  [ExpenseKind.Owner]: 'Расход шефа',
 };

@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { OrderStatus, OrderType } from '../../../common/constants/enums';
+import {
+  type ExpenseKind,
+  OrderStatus,
+  OrderType,
+} from '../../../common/constants/enums';
 import type { SortOrder } from '../../../common/dto/pagination-query.dto';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
@@ -75,6 +79,41 @@ export class OrdersRepository extends BaseRepository<Order> {
       .addSelect(['lb.id', 'lb.fullName'])
       .where('o.id = :id', { id })
       .getOne();
+  }
+
+  /**
+   * The «Расход» an order was written off to (staff or boss meal), if any —
+   * the order screens say so next to the status.
+   */
+  async findExpenseLink(orderId: number): Promise<{
+    id: number;
+    kind: ExpenseKind;
+    employee: { id: number; fullName: string } | null;
+    cancelled: boolean;
+  } | null> {
+    const [row] = await this.query<{
+      id: number;
+      kind: ExpenseKind;
+      employee_id: number | null;
+      employee_name: string | null;
+      cancelled: boolean;
+    }>(
+      `SELECT e.id, e.kind, e.employee_id, u.full_name AS employee_name,
+              e.cancelled_at IS NOT NULL AS cancelled
+         FROM expenses e LEFT JOIN users u ON u.id = e.employee_id
+        WHERE e.order_id = $1`,
+      [orderId],
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      kind: row.kind,
+      employee:
+        row.employee_id === null
+          ? null
+          : { id: row.employee_id, fullName: row.employee_name ?? '' },
+      cancelled: row.cancelled,
+    };
   }
 
   /** Whether another order is open at the table (the board shows one per table). */

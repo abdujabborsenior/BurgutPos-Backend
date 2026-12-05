@@ -40,6 +40,7 @@ import { IngredientsService } from '../../../modules/ingredients/ingredients.ser
 import { CategoriesService } from '../../../modules/menu/categories.service';
 import { DishesService } from '../../../modules/menu/dishes.service';
 import { OrdersService } from '../../../modules/orders/orders.service';
+import { ExpensesService } from '../../../modules/expenses/expenses.service';
 import { PaymentMethodsService } from '../../../modules/payment-methods/payment-methods.service';
 import { PrintersService } from '../../../modules/printers/printers.service';
 import { RolesService } from '../../../modules/roles/roles.service';
@@ -69,6 +70,7 @@ import {
   TRAINEE_PERMISSIONS,
 } from './demo-extras';
 import { addMinutes, Random, zonedInstant } from './random';
+import { addExpenses } from './demo-expenses';
 
 type OrderDetail = Awaited<ReturnType<OrdersService['getDetail']>>;
 
@@ -111,6 +113,7 @@ export interface Context {
     shifts: ShiftsService;
     orders: OrdersService;
     methods: PaymentMethodsService;
+    expenses: ExpensesService;
   };
 }
 
@@ -723,6 +726,11 @@ async function simulateClosedDay(
   const timelines: OrderTimeline[] = [];
   for (const minute of minutes)
     timelines.push(await simulateOrder(ctx, day, minute, cashier));
+
+  // «Расходы» of the day: the market money, staff lunches, the boss's dinner.
+  await addExpenses(ctx, cashier, (minute) =>
+    zonedInstant(day, Math.floor(minute / 60), minute % 60, ctx.timeZone),
+  );
 
   const current = await ctx.services.shifts.current();
   if (current && current.cash.expected > 2_500_000 && random.chance(0.6)) {
@@ -1346,6 +1354,28 @@ async function fillTodayGaps(ctx: Context): Promise<string[]> {
       added.push('восстановленный заказ');
     }
   }
+  // «Расходы» of today: the market money, a bill by card, staff lunches, the boss.
+  const [{ count: expensesToday }] = await ctx.db.query<{ count: number }[]>(
+    `SELECT COUNT(*)::int AS count FROM expenses WHERE shift_id = $1`,
+    [shift.id],
+  );
+  if (expensesToday === 0) {
+    const from = new Date(shift.openedAt).getTime() + 15 * 60_000;
+    const to = Date.now() - 5 * 60_000;
+    // The day's 11:00–21:00 squeezed into the part of the shift already gone.
+    const booked = await addExpenses(
+      ctx,
+      cashier,
+      (minute) =>
+        new Date(
+          from +
+            ((Math.min(Math.max(minute, 660), 1260) - 660) / 600) *
+              Math.max(to - from, 0),
+        ),
+      { full: true },
+    );
+    if (booked) added.push(`расходы (${booked})`);
+  }
   return added;
 }
 
@@ -1806,6 +1836,7 @@ async function buildContext(app: INestApplicationContext): Promise<Context> {
       shifts: app.get(ShiftsService),
       orders: app.get(OrdersService),
       methods: app.get(PaymentMethodsService),
+      expenses: app.get(ExpensesService),
     },
   };
 }

@@ -378,7 +378,9 @@ const DERIVED_SQL = [
      FROM orders o
      LEFT JOIN dining_tables t ON t.id = o.table_id
      LEFT JOIN users u ON u.id = o.cancelled_by_id
-    WHERE o.status = 'CANCELLED' AND o.cancelled_at IS NOT NULL`,
+    WHERE o.status = 'CANCELLED' AND o.cancelled_at IS NOT NULL
+      -- A meal written off to «Расходы» is cancelled with its expense (logged below).
+      AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.order_id = o.id)`,
   // Lines cancelled on their own (not together with the whole order).
   `${INSERT}
    SELECT i.cancelled_by_id, ${ACTOR('u')}, 'order.item_cancel', 'order', o.id,
@@ -439,6 +441,41 @@ const DERIVED_SQL = [
           s.closed_at
      FROM shifts s LEFT JOIN users u ON u.id = s.closed_by_id
     WHERE s.status = 'CLOSED' AND s.closed_at IS NOT NULL`,
+  // «Расходы» (as ExpensesService words them).
+  `${INSERT}
+   SELECT e.created_by_id, ${ACTOR('u')}, 'expense.create', 'expense', e.id,
+          CASE e.kind
+            WHEN 'COMPANY' THEN 'Расход компании ' || ${SUM('e.amount')} || ' (' || m.name || ', смена №' || e.shift_id || '): взял(а) '
+                                || COALESCE(emp.full_name, '—') || ', ' || COALESCE(e.comment, '')
+            ELSE CASE e.kind WHEN 'STAFF' THEN 'Расход сотрудника: ' || COALESCE(emp.full_name, '—')
+                             ELSE 'Расход шефа' || COALESCE(', ' || emp.full_name, '') END
+                 || ' — ' || ${ORDER_NAME('o', 't')} || ' на ' || ${SUM('e.amount')}
+                 || CASE WHEN e.kind = 'OWNER' THEN ' (оплачен наличными)' ELSE '' END
+                 || ': ' || COALESCE((SELECT string_agg(i.name || ' × ' || ${QTY('i.quantity')}, ', ' ORDER BY i.id)
+                                        FROM order_items i
+                                       WHERE i.order_id = o.id
+                                         AND (i.status = 'ACTIVE' OR i.cancelled_at = e.cancelled_at)), '')
+                 || COALESCE('. ' || e.comment, '')
+          END,
+          e.created_at
+     FROM expenses e
+     LEFT JOIN users u ON u.id = e.created_by_id
+     LEFT JOIN users emp ON emp.id = e.employee_id
+     LEFT JOIN payment_methods m ON m.id = e.method_id
+     LEFT JOIN orders o ON o.id = e.order_id
+     LEFT JOIN dining_tables t ON t.id = o.table_id`,
+  `${INSERT}
+   SELECT e.cancelled_by_id, ${ACTOR('u')}, 'expense.cancel', 'expense', e.id,
+          CASE e.kind WHEN 'COMPANY' THEN 'Расход компании' WHEN 'STAFF' THEN 'Расход сотрудника' ELSE 'Расход шефа' END
+            || ' ' || ${SUM('e.amount')} || ' отменён ('
+            || CASE WHEN e.kind = 'COMPANY' THEN COALESCE(e.comment, '') ELSE 'заказ #' || o.number END
+            || COALESCE(', ' || emp.full_name, '') || '). Причина: ' || COALESCE(e.cancel_reason, '—'),
+          e.cancelled_at
+     FROM expenses e
+     LEFT JOIN users u ON u.id = e.cancelled_by_id
+     LEFT JOIN users emp ON emp.id = e.employee_id
+     LEFT JOIN orders o ON o.id = e.order_id
+    WHERE e.cancelled_at IS NOT NULL`,
   // Cash in / out.
   `${INSERT}
    SELECT c.created_by_id, ${ACTOR('u')}, CASE WHEN c.type = 'IN' THEN 'cash.in' ELSE 'cash.out' END, 'shift', c.shift_id,

@@ -605,6 +605,37 @@ export class ReportsRepository extends BaseRepository<Order> {
   }
 
   /**
+   * «Расход сотрудника» per employee in the scope (cancelled ones left out) —
+   * taken off the waiter's share in «По сотрудникам». Dated by when the meal
+   * was booked; a shift report takes the meals booked in that shift.
+   */
+  async staffExpenses(scope: Scope) {
+    const s = this.scoped(scope);
+    const rows = await this.query<Row>(
+      `SELECT e.employee_id, u.full_name, r.name AS role_name,
+              COUNT(*)::int AS count, SUM(e.amount) AS amount
+         FROM expenses e
+         JOIN users u ON u.id = e.employee_id
+         LEFT JOIN roles r ON r.id = u.role_id
+        WHERE e.kind = 'STAFF' AND e.cancelled_at IS NULL
+          AND ${scope.kind === 'range' ? inLocalRange('e.created_at', 1, 2, 3) : 'e.shift_id = $1'}
+        GROUP BY e.employee_id, u.full_name, r.name`,
+      s.params,
+    );
+    return new Map(
+      rows.map((row) => [
+        num(row.employee_id),
+        {
+          fullName: str(row.full_name),
+          roleName: str(row.role_name),
+          count: num(row.count),
+          amount: num(row.amount),
+        },
+      ]),
+    );
+  }
+
+  /**
    * The orders behind one row of `employees`: the same paid + pending orders
    * of the waiter (or of no waiter), newest first, each with its active lines
    * — the bills shown when the row is clicked. Paid orders are dated by their

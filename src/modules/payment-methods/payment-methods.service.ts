@@ -67,6 +67,17 @@ export class PaymentMethodsService {
     return map;
   }
 
+  /** «Наличные»: the boss's meal is booked to it (see «Расход шефа»). */
+  async getActiveCash(): Promise<PaymentMethod> {
+    const method = await this.methods.findActiveCash();
+    if (!method) {
+      throw new ConflictException(
+        'Нет активного способа оплаты «Наличные» — добавьте его в настройках',
+      );
+    }
+    return method;
+  }
+
   async create(dto: CreatePaymentMethodDto): Promise<PaymentMethod> {
     if (await this.methods.nameExists(dto.name)) {
       throw new ConflictException(
@@ -125,7 +136,7 @@ export class PaymentMethodsService {
       const method = await this.getById(id);
       if ((await this.methods.countPayments(id)) > 0) {
         throw new ConflictException(
-          'Способом оплаты уже принимались оплаты — его можно только архивировать',
+          'Способом оплаты уже принимались оплаты или проводились расходы — его можно только архивировать',
         );
       }
       if (method.isActive && (await this.methods.countActive()) <= 1) {

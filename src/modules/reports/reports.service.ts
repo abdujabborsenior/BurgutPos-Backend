@@ -249,8 +249,12 @@ export class ReportsService {
       to: query.to,
     });
     const rates = await this.rates();
-    const rows = await this.repo.employees(scope, rates.waiter);
+    const [rows, meals] = await Promise.all([
+      this.repo.employees(scope, rates.waiter),
+      this.repo.staffExpenses(scope),
+    ]);
     const row = rows.find((item) => item.userId === actor.id);
+    const meal = meals.get(actor.id);
     const canSeeEarnings = hasPermission(actor, Permission.WaiterEarnings);
     const paid = row ?? {
       ordersCount: 0,
@@ -270,6 +274,9 @@ export class ReportsService {
       averageCheck: avg(paid.revenue, paid.ordersCount),
       base: paid.base,
       earnings: canSeeEarnings ? paid.share : null,
+      // «Расход сотрудника»: own meals of the period, and the share left after them.
+      expenses: { count: meal?.count ?? 0, amount: meal?.amount ?? 0 },
+      payout: canSeeEarnings ? subMoney(paid.share, meal?.amount ?? 0) : null,
       pending: {
         ordersCount: pending.ordersCount,
         revenue: pending.revenue,
@@ -278,10 +285,50 @@ export class ReportsService {
     };
   }
 
+  /**
+   * «По сотрудникам». Besides the sales figures every row carries the
+   * employee's «Расход» (staff meals of the period) and «К выплате» — the
+   * share with the meals taken off it (150 000 − 30 000 = 120 000). Someone
+   * who only ate (a cook) gets a row too: nothing earned, the meals owed.
+   */
   async employees(query: ReportRangeQueryDto) {
     const { scope, period } = await this.resolveScope(query);
     const rates = await this.rates();
-    const items = await this.repo.employees(scope, rates.waiter);
+    const [rows, meals] = await Promise.all([
+      this.repo.employees(scope, rates.waiter),
+      this.repo.staffExpenses(scope),
+    ]);
+    const idle = {
+      ordersCount: 0,
+      revenue: 0,
+      net: 0,
+      base: 0,
+      service: 0,
+      share: 0,
+    };
+    const withMeals = [
+      ...rows,
+      ...[...meals.entries()]
+        .filter(([userId]) => !rows.some((row) => row.userId === userId))
+        .map(([userId, meal]) => ({
+          userId,
+          fullName: meal.fullName,
+          roleName: meal.roleName,
+          ...idle,
+          pending: { ...idle },
+        })),
+    ];
+    const items = withMeals.map((row) => {
+      const expenses =
+        row.userId === null ? 0 : (meals.get(row.userId)?.amount ?? 0);
+      return {
+        ...row,
+        expenses,
+        expensesCount:
+          row.userId === null ? 0 : (meals.get(row.userId)?.count ?? 0),
+        payout: subMoney(row.share, expenses),
+      };
+    });
     const figures = (
       pick: (row: (typeof items)[number]) => {
         ordersCount: number;
@@ -305,6 +352,8 @@ export class ReportsService {
       items,
       totals: {
         ...figures((row) => row),
+        expenses: sumBy(items, (row) => row.expenses),
+        payout: sumBy(items, (row) => row.payout),
         pending: figures((row) => row.pending),
       },
     };
@@ -790,6 +839,8 @@ export class ReportsService {
                 kind: 'money',
               },
               { header: `Доля ${waiter}%`, key: 'share', kind: 'money' },
+              { header: 'Расход', key: 'expenses', kind: 'money' },
+              { header: 'К выплате', key: 'payout', kind: 'money' },
               {
                 header: 'Ожидает оплаты',
                 key: 'pendingRevenue',

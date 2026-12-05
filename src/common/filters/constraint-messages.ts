@@ -11,4 +11,5 @@ export const CONSTRAINT_MESSAGES: Record<string, string> = {
   uq_dish_ingredients_pair: 'Ингредиент уже добавлен в техкарту',
   uq_dining_tables_hall_name: 'Стол с таким названием уже есть в этом зале',
   chk_dishes_stock_non_negative: 'Недостаточно остатка на складе',
+  uq_expenses_order: 'Этот заказ уже списан на расход',
 };

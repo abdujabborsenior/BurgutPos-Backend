@@ -18,6 +18,11 @@ export enum OrderStatus {
   Cancelled = 'CANCELLED',
   /** Lines were moved into another order (tables joined). Not revenue, not a cancellation. */
   Merged = 'MERGED',
+  /**
+   * «Расход сотрудника»: an employee ate it at the venue's expense. Closed
+   * without payment — not revenue, the stock it took stays taken.
+   */
+  Expense = 'EXPENSE',
 }
 
 export enum OrderItemStatus {
@@ -100,4 +105,17 @@ export enum OrderPrintKind {
 export enum CashOperationType {
   In = 'IN',
   Out = 'OUT',
+}
+
+/**
+ * «Расходы» — what leaves the venue besides sales:
+ *  - COMPANY: money taken out (cash from the drawer or paid by card);
+ *  - STAFF: an employee's meal, at the venue's expense (not revenue);
+ *  - OWNER: the boss's meal — booked as a cash sale and the same cash taken
+ *    straight out of the drawer again, so the drawer still adds up.
+ */
+export enum ExpenseKind {
+  Company = 'COMPANY',
+  Staff = 'STAFF',
+  Owner = 'OWNER',
 }

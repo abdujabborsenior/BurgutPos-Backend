@@ -169,20 +169,9 @@ export class ShiftsService {
 
   async addCashOperation(dto: CashOperationDto, actor: AuthUser) {
     const shiftId = await this.tx.run(async () => {
-      // UPDATE lock: serialises concurrent withdrawals against the same drawer.
-      const shift = await this.shifts.findOpenLocked('update');
-      if (!shift) throw new ConflictException('Нет открытой смены');
-      if (dto.type === CashOperationType.Out) {
-        const expected = this.expectedCash(
-          shift,
-          await this.shifts.aggregates(shift.id),
-        );
-        if (compare(dto.amount, expected) > 0) {
-          throw new ConflictException(
-            `В кассе недостаточно наличных: ожидается ${expected.toLocaleString('ru-RU')} сум`,
-          );
-        }
-      }
+      const shift = await this.lockDrawer(
+        dto.type === CashOperationType.Out ? dto.amount : null,
+      );
       await this.cashOperations.create({
         shiftId: shift.id,
         type: dto.type,
@@ -236,6 +225,33 @@ export class ShiftsService {
   }
 
   /**
+   * Locks the open shift FOR UPDATE — serialising every withdrawal from the
+   * drawer (расход, расход компании наличными) and the closing — and, for a
+   * withdrawal, checks the drawer holds that much cash.
+   */
+  async lockDrawer(withdrawal: number | null): Promise<Shift> {
+    const shift = await this.shifts.findOpenLocked('update');
+    if (!shift) {
+      throw new ConflictException({
+        message: 'Смена не открыта. Откройте смену, чтобы продолжить',
+        code: 'SHIFT_CLOSED',
+      });
+    }
+    if (withdrawal !== null) {
+      const expected = this.expectedCash(
+        shift,
+        await this.shifts.aggregates(shift.id),
+      );
+      if (compare(withdrawal, expected) > 0) {
+        throw new ConflictException(
+          `В кассе недостаточно наличных: ожидается ${formatSum(expected)}`,
+        );
+      }
+    }
+    return shift;
+  }
+
+  /**
    * Returns the open shift and holds a SHARE lock on it until the caller's
    * transaction ends, so the shift cannot be closed underneath an order or
    * payment that is being written into it.
@@ -251,14 +267,18 @@ export class ShiftsService {
     return shift;
   }
 
+  /** opening + cash payments + приход − расход − расходы наличными. */
   private expectedCash(shift: Shift, aggregates: ShiftAggregates): number {
     return money(
       subMoney(
-        addMoney(
-          addMoney(shift.openingCash, aggregates.cashPayments),
-          aggregates.cashIn,
+        subMoney(
+          addMoney(
+            addMoney(shift.openingCash, aggregates.cashPayments),
+            aggregates.cashIn,
+          ),
+          aggregates.cashOut,
         ),
-        aggregates.cashOut,
+        aggregates.cashExpenses,
       ),
     );
   }
@@ -302,12 +322,14 @@ export class ShiftsService {
         },
         payments: aggregates.payments,
         byType: aggregates.byType,
+        expenses: aggregates.expenses,
       },
       cash: {
         opening: shift.openingCash,
         payments: money(aggregates.cashPayments),
         in: aggregates.cashIn,
         out: aggregates.cashOut,
+        expenses: money(aggregates.cashExpenses),
         expected,
         counted: shift.closingCash,
         difference:

@@ -5,6 +5,8 @@ import {
   num,
   WAITER_SHARE_SQL,
 } from '../../../common/utils/sql';
+import type { ExpenseKind } from '../../../common/constants/enums';
+import { WAITER_PERMISSION } from '../../../common/constants/permissions';
 import { BaseRepository } from '../../../database/base.repository';
 import { Order } from '../../orders/entities/order.entity';
 
@@ -35,6 +37,45 @@ export class DashboardRepository extends BaseRepository<Order> {
       type: row.type,
       amount: num(row.amount),
     }));
+  }
+
+  /**
+   * «Расходы» of the day by kind (cancelled ones left out) and how much of
+   * each was cash out of the drawer.
+   */
+  async expensesByKind(from: string, to: string, tz: string) {
+    const rows = await this.query<{
+      kind: ExpenseKind;
+      count: number;
+      amount: string;
+      cash: string;
+    }>(
+      `SELECT e.kind, COUNT(*)::int AS count, COALESCE(SUM(e.amount), 0) AS amount,
+              COALESCE(SUM(e.amount) FILTER (WHERE m.type = 'CASH'), 0) AS cash
+         FROM expenses e LEFT JOIN payment_methods m ON m.id = e.method_id
+        WHERE e.cancelled_at IS NULL AND ${inLocalDateRange('e.created_at', 1, 2, 3)}
+        GROUP BY e.kind`,
+      [from, to, tz],
+    );
+    return rows.map((row) => ({
+      kind: row.kind,
+      count: num(row.count),
+      amount: num(row.amount),
+      cash: num(row.cash),
+    }));
+  }
+
+  /** The boss's meals of the day per cash method — they sit inside «Наличные». */
+  async ownerMealsByMethod(from: string, to: string, tz: string) {
+    const rows = await this.query<{ method_id: number; amount: string }>(
+      `SELECT e.method_id, SUM(e.amount) AS amount
+         FROM expenses e
+        WHERE e.kind = 'OWNER' AND e.cancelled_at IS NULL
+          AND ${inLocalDateRange('e.created_at', 1, 2, 3)}
+        GROUP BY e.method_id`,
+      [from, to, tz],
+    );
+    return new Map(rows.map((row) => [row.method_id, num(row.amount)]));
   }
 
   async openOrders() {
@@ -153,9 +194,9 @@ export class DashboardRepository extends BaseRepository<Order> {
          LEFT JOIN roles r ON r.id = u.role_id
          LEFT JOIN sales s ON s.waiter_id = u.id
         WHERE s.waiter_id IS NOT NULL
-           OR (u.is_active AND NOT u.is_superadmin AND 'orders.serve' = ANY(r.permissions))
+           OR (u.is_active AND NOT u.is_superadmin AND $4 = ANY(r.permissions))
         ORDER BY commission DESC, sales DESC, u.full_name`,
-      [from, to, tz],
+      [from, to, tz, WAITER_PERMISSION],
     );
     return rows.map((row) => ({
       userId: num(row.id),

@@ -10,6 +10,7 @@ import { DatabaseModule } from './database/database.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
+import { ExpensesModule } from './modules/expenses/expenses.module';
 import { HallsModule } from './modules/halls/halls.module';
 import { HealthModule } from './modules/health/health.module';
 import { IngredientsModule } from './modules/ingredients/ingredients.module';
@@ -55,6 +56,7 @@ import { UsersModule } from './modules/users/users.module';
     MenuModule,
     ShiftsModule,
     OrdersModule,
+    ExpensesModule,
     DashboardModule,
     ReportsModule,
     RealtimeModule,

@@ -18,7 +18,8 @@ export type RealtimeScope =
   | 'payment-methods'
   | 'printers'
   | 'dashboard'
-  | 'team';
+  | 'team'
+  | 'expenses';
 
 @Injectable()
 export class RealtimeService {

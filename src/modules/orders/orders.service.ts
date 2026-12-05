@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../../config/configuration';
 import {
   DiscountType,
+  ExpenseKind,
   FRACTIONAL_DISH_UNITS,
   OrderItemStatus,
   OrderPrintKind,
@@ -231,12 +232,13 @@ export class OrdersService {
   async getDetail(id: number) {
     const order = await this.orders.findDetailed(id);
     if (!order) throw new NotFoundException('Заказ не найден');
-    const [items, payments, prints] = await Promise.all([
+    const [items, payments, prints, expense] = await Promise.all([
       this.items.findByOrder(id),
       this.payments.findByOrder(id),
       this.prints.findByOrder(id),
+      this.orders.findExpenseLink(id),
     ]);
-    return this.toDetailView(order, items, payments, prints);
+    return { ...this.toDetailView(order, items, payments, prints), expense };
   }
 
   // ─────────────────────────────── Commands ───────────────────────────────
@@ -790,6 +792,14 @@ export class OrdersService {
         );
       }
       this.assertCanModify(order, actor);
+      // A meal written off to «Расходы» is undone there (the expense goes too),
+      // otherwise the drawer would keep the withdrawal of a reversed sale.
+      const expense = await this.orders.findExpenseLink(orderId);
+      if (expense && !expense.cancelled) {
+        throw new ConflictException(
+          'Заказ списан на расход — отмените расход в разделе «Расходы»',
+        );
+      }
       const shift = await this.shifts.requireOpenShift();
       if (order.tableId !== null) {
         await this.tableDrafts.assertFree(order.tableId, actor);
@@ -993,6 +1003,181 @@ export class OrdersService {
     if (released) this.realtime.invalidate(['board', 'orders']);
   }
 
+  // ──────────────────────────── «Расходы» (meals) ────────────────────────────
+  // These run inside the caller's transaction (ExpensesService), which also
+  // writes the expense row and the log line.
+
+  /**
+   * A new order for a meal booked straight to «Расходы»: «Зал», no waiter,
+   * no service charge. The dishes go through the usual path — stock is
+   * taken, the lines can be printed for the kitchen.
+   */
+  async openForExpense(
+    lines: OrderLineDto[],
+    actor: AuthUser,
+    comment: string | null,
+  ) {
+    const shift = await this.shifts.requireOpenShift();
+    const businessDate = dateInTimeZone(new Date(), this.timeZone);
+    const id = await this.orders.insert({
+      businessDate,
+      number: await this.orderNumbers.next(businessDate),
+      type: OrderType.Hall,
+      status: OrderStatus.Open,
+      tableId: null,
+      waiterId: null,
+      createdById: actor.id,
+      shiftId: shift.id,
+      servicePercent: 0,
+      // Whose meal it is — on the kitchen ticket and in «По заказам».
+      comment,
+    });
+    const order = await this.lockOpenOrder(id);
+    const addedItemIds = await this.appendItems(order, lines, actor);
+    return { orderId: id, addedItemIds };
+  }
+
+  /**
+   * Closes an open order as a meal of the house («Списать на расход»):
+   *  - STAFF: status EXPENSE, nothing paid — not revenue;
+   *  - OWNER: paid in full with `cashMethodId` — the boss's meal shows in
+   *    «Наличные» like the user asked; the expense the caller writes takes
+   *    the same cash out of the drawer again.
+   * The service charge is dropped: the house does not charge itself.
+   */
+  async closeAsExpense(
+    orderId: number,
+    kind: ExpenseKind.Staff | ExpenseKind.Owner,
+    cashMethodId: number | null,
+    actor: AuthUser,
+  ) {
+    const order = await this.lockOpenOrder(orderId);
+    this.assertCanModify(order, actor);
+    this.assertNotLocked(order, actor);
+    const shift = await this.shifts.requireOpenShift();
+    if ((await this.items.countActive(orderId)) === 0) {
+      throw new ConflictException('В заказе нет позиций');
+    }
+    if (order.servicePercent !== 0) {
+      order.servicePercent = 0;
+      await this.orders.update(orderId, { servicePercent: 0 });
+    }
+    await this.recalculate(order);
+    if (compare(order.total, 0) <= 0) {
+      throw new ConflictException('Сумма расхода должна быть больше нуля');
+    }
+    const closing: Partial<Order> = {
+      closedAt: new Date(),
+      closedById: actor.id,
+      waiterPercent: 0,
+      changeAmount: 0,
+      lockedById: null,
+      lockedAt: null,
+    };
+    if (kind === ExpenseKind.Owner) {
+      if (cashMethodId === null) {
+        throw new ConflictException('Не выбран способ оплаты «Наличные»');
+      }
+      await this.payments.insertMany([
+        {
+          orderId,
+          methodId: cashMethodId,
+          amount: order.total,
+          shiftId: shift.id,
+          cashierId: actor.id,
+        },
+      ]);
+      await this.orders.update(orderId, {
+        ...closing,
+        status: OrderStatus.Paid,
+        paidAmount: order.total,
+        receivedAmount: order.total,
+      });
+    } else {
+      await this.orders.update(orderId, {
+        ...closing,
+        status: OrderStatus.Expense,
+        paidAmount: 0,
+        receivedAmount: 0,
+      });
+    }
+    this.notify(['dashboard', 'shift']);
+    return {
+      shiftId: shift.id,
+      total: order.total,
+      title: await this.describe(order),
+    };
+  }
+
+  /**
+   * Undoes a meal booked to «Расходы»: the boss's cash sale is reversed by a
+   * storno row (as «Восстановить» does), the lines are cancelled and — when
+   * asked — their stock comes back. The order ends up «Отменён».
+   */
+  async cancelExpenseOrder(
+    orderId: number,
+    reason: string,
+    returnToStock: boolean,
+    actor: AuthUser,
+  ) {
+    const order = await this.orders.findByIdForUpdate(orderId);
+    if (!order) throw new NotFoundException('Заказ не найден');
+    if (
+      order.status !== OrderStatus.Expense &&
+      order.status !== OrderStatus.Paid
+    ) {
+      throw new ConflictException(
+        `Заказ #${order.number} уже не числится расходом`,
+      );
+    }
+    const shift = await this.shifts.requireOpenShift();
+    if (order.status === OrderStatus.Paid) {
+      const held = await this.payments.netByMethod(orderId);
+      await this.payments.insertMany(
+        [...held.entries()]
+          .filter(([, amount]) => amount > 0)
+          .map(([methodId, amount]) => ({
+            orderId,
+            methodId,
+            amount: money(-amount),
+            isReversal: true,
+            shiftId: shift.id,
+            cashierId: actor.id,
+          })),
+      );
+    }
+    const active = await this.items.findActiveByOrder(orderId);
+    if (active.length && returnToStock) {
+      await this.stock.returnFromSale(
+        active.map((item) => ({
+          dishId: item.dishId,
+          quantity: item.quantity,
+        })),
+        { orderId, userId: actor.id, comment: reason },
+      );
+    }
+    const now = new Date();
+    await this.items.cancelActive(orderId, {
+      cancelledById: actor.id,
+      cancelledAt: now,
+      cancelReason: reason,
+      stockReturned: returnToStock,
+    });
+    // A cancelled order has no closing time — it closes when cancelled.
+    await this.orders.update(orderId, {
+      status: OrderStatus.Cancelled,
+      paidAmount: 0,
+      receivedAmount: 0,
+      changeAmount: 0,
+      closedAt: null,
+      closedById: null,
+      cancelledAt: now,
+      cancelledById: actor.id,
+      cancelReason: reason,
+    });
+    this.notify(['dashboard', 'shift']);
+  }
+
   // ─────────────────────────────── Internals ───────────────────────────────
 
   private async appendItems(
@@ -1084,6 +1269,8 @@ export class OrdersService {
       throw new ConflictException('Заказ уже оплачен');
     if (order.status === OrderStatus.Cancelled)
       throw new ConflictException('Заказ отменён');
+    if (order.status === OrderStatus.Expense)
+      throw new ConflictException('Заказ списан на расход сотрудника');
     if (order.status === OrderStatus.Merged) {
       throw new ConflictException(
         `Заказ объединён с заказом #${order.mergedIntoId}`,

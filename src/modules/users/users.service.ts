@@ -311,6 +311,16 @@ export class UsersService {
     );
   }
 
+  /**
+   * The name of an employee who can be named in a record (an active account,
+   * not the system superadmin) — null when there is no such employee.
+   */
+  async getActiveEmployeeName(userId: number): Promise<string | null> {
+    const user = await this.users.findByIdWithRole(userId);
+    if (!user || !user.isActive || user.isSuperadmin) return null;
+    return user.fullName;
+  }
+
   async getFullName(userId: number): Promise<string | null> {
     const user = await this.users.findByIdWithRole(userId);
     return user?.fullName ?? null;
