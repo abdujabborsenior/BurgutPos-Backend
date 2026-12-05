@@ -14,7 +14,10 @@ import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import type { AuthUser } from '../../common/types/auth-user';
-import { RequirePermissions } from '../../common/decorators/permissions.decorator';
+import {
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../../common/decorators/permissions.decorator';
 import { CreateRoleDto, UpdateRoleDto } from './dto/role.dto';
 import { RolesService } from './roles.service';
 
@@ -23,34 +26,42 @@ import { RolesService } from './roles.service';
 export class RolesController {
   constructor(private readonly roles: RolesService) {}
 
+  /** Also the role picker of the employee form («Администрирование»). */
   @Get()
-  @RequirePermissions(Permission.TeamView)
+  @RequireAnyPermission(Permission.RolesManage, Permission.AdminManage)
   list() {
     return this.roles.list();
   }
 
   @Get('permissions')
-  @RequirePermissions(Permission.TeamView)
+  @RequirePermissions(Permission.RolesManage)
   permissions() {
     return this.roles.permissionsCatalog();
   }
 
   @Post()
-  @RequirePermissions(Permission.TeamManage)
+  @RequirePermissions(Permission.RolesManage)
   create(@Body() dto: CreateRoleDto, @CurrentUser() actor: AuthUser) {
     return this.roles.create(dto, actor);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.TeamManage)
-  update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateRoleDto) {
-    return this.roles.update(id, dto);
+  @RequirePermissions(Permission.RolesManage)
+  update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateRoleDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.roles.update(id, dto, actor);
   }
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.TeamManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.roles.delete(id);
+  @RequirePermissions(Permission.RolesManage)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.roles.delete(id, actor);
   }
 }

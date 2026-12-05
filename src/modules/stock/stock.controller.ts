@@ -11,7 +11,10 @@ import {
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { RequirePermissions } from '../../common/decorators/permissions.decorator';
+import {
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../../common/decorators/permissions.decorator';
 import type { AuthUser } from '../../common/types/auth-user';
 import {
   ArchiveReceiptDto,
@@ -33,10 +36,11 @@ import { StockService } from './stock.service';
 export class StockController {
   constructor(private readonly stock: StockService) {}
 
+  /** «Управление остатками» sees only the dishes with counted stock. */
   @Get('balance')
-  @RequirePermissions(Permission.StockView)
-  balance(@Query() query: BalanceQueryDto) {
-    return this.stock.balance(query);
+  @RequireAnyPermission(Permission.StockManage, Permission.StockQuantities)
+  balance(@Query() query: BalanceQueryDto, @CurrentUser() actor: AuthUser) {
+    return this.stock.balance(query, actor);
   }
 
   @Patch('dishes/:id/tracking')
@@ -68,8 +72,9 @@ export class StockController {
     return this.stock.writeOffDish(id, dto, actor);
   }
 
+  /** «Управление остатками» may change the quantity in sale only (checked in the service). */
   @Post('dishes/:id/adjust')
-  @RequirePermissions(Permission.StockManage)
+  @RequireAnyPermission(Permission.StockManage, Permission.StockQuantities)
   adjustDish(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: DishAdjustDto,
@@ -99,7 +104,7 @@ export class StockController {
   }
 
   @Get('receipts')
-  @RequirePermissions(Permission.StockView)
+  @RequirePermissions(Permission.StockManage)
   receipts(@Query() query: ReceiptListQueryDto) {
     return this.stock.listReceipts(query);
   }
@@ -124,7 +129,7 @@ export class StockController {
   }
 
   @Get('movements')
-  @RequirePermissions(Permission.StockView)
+  @RequirePermissions(Permission.StockManage)
   movements(@Query() query: MovementListQueryDto) {
     return this.stock.listMovements(query);
   }

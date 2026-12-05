@@ -32,7 +32,6 @@ import {
   StockItemType,
   StockLocation,
 } from '../../../common/constants/enums';
-import { Permission } from '../../../common/constants/permissions';
 import type { AuthUser } from '../../../common/types/auth-user';
 import { addDays, todayInTimeZone } from '../../../common/utils/dates';
 import type { AppConfig, AuthConfig } from '../../../config/configuration';
@@ -60,6 +59,15 @@ import {
   STAFF_PASSWORD,
   type DishSeed,
 } from './catalog';
+import {
+  addAccessVariety,
+  addHistoryEvents,
+  addTodayActions,
+  MANAGER_PERMISSIONS,
+  rebuildAuditLog,
+  redateSetupEvents,
+  TRAINEE_PERMISSIONS,
+} from './demo-extras';
 import { addMinutes, Random, zonedInstant } from './random';
 
 type OrderDetail = Awaited<ReturnType<OrdersService['getDetail']>>;
@@ -74,13 +82,13 @@ interface DemoDish extends DishSeed {
   unit: DishUnit;
 }
 
-interface Staff {
+export interface Staff {
   id: number;
   name: string;
   actor: AuthUser;
 }
 
-interface Context {
+export interface Context {
   timeZone: string;
   db: DataSource;
   owner: AuthUser;
@@ -135,11 +143,24 @@ async function seedCatalogue(ctx: Context, since: Date): Promise<void> {
 
   const printerIds = new Map<string, number>();
   // Bills and receipts go to the cashier's printer, not to a kitchen station.
-  for (const name of PRINTERS)
+  // A network printer needs its address: the bar prints over USB, the rest
+  // sit in the restaurant LAN.
+  for (const [index, name] of PRINTERS.entries())
     printerIds.set(
       name,
-      (await services.printers.create({ name, isDefault: name === 'KASSA' }))
-        .id,
+      (
+        await services.printers.create({
+          name,
+          isDefault: name === 'KASSA',
+          ...(name === 'БАР'
+            ? { connection: PrinterConnection.Usb }
+            : {
+                connection: PrinterConnection.Lan,
+                host: `192.168.1.${101 + index}`,
+                port: 9100,
+              }),
+        })
+      ).id,
     );
 
   for (const hall of HALLS) {
@@ -1036,11 +1057,13 @@ async function catchUp(ctx: Context): Promise<void> {
     // Orders are up to date; still fill the history added to the app later.
     const enriched = await enrichDemo(ctx);
     const todayGaps = await fillTodayGaps(ctx);
-    if (todayGaps.length) await renumberOrders(ctx);
+    todayGaps.push(...(await addTodayActions(ctx)));
+    await renumberOrders(ctx);
     const logins = await backfillLogins(ctx);
     const prints = await backfillPrints(ctx);
+    const events = await rebuildAuditLog(ctx);
     say(
-      `Заказы уже доходят до сегодняшнего дня. Дополнено: входов сотрудников за ${logins} рабочих дней, строк истории печати ${prints}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
+      `Заказы уже доходят до сегодняшнего дня. Дополнено: входов сотрудников за ${logins} рабочих дней, строк истории печати ${prints}, событий в журнале ${events}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
     );
     return;
   }
@@ -1079,11 +1102,13 @@ async function catchUp(ctx: Context): Promise<void> {
   await openingChange(ctx);
   const enriched = await enrichDemo(ctx);
   const todayGaps = await fillTodayGaps(ctx);
+  todayGaps.push(...(await addTodayActions(ctx)));
   await renumberOrders(ctx);
   const logins = await backfillLogins(ctx);
   const prints = await backfillPrints(ctx);
+  const events = await rebuildAuditLog(ctx);
   say(
-    `Готово за ${Math.round((Date.now() - started) / 1000)} с: ${total} заказов за пропущенные дни, сегодня оплачено ${todayStats.paid} и открыто ${todayStats.open}, смена сегодня открыта; входов сотрудников добавлено за ${logins} рабочих дней, строк истории печати ${prints}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
+    `Готово за ${Math.round((Date.now() - started) / 1000)} с: ${total} заказов за пропущенные дни, сегодня оплачено ${todayStats.paid} и открыто ${todayStats.open}, смена сегодня открыта; входов сотрудников добавлено за ${logins} рабочих дней, строк истории печати ${prints}, событий в журнале ${events}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
   );
 }
 
@@ -1449,6 +1474,8 @@ async function enrichDemo(ctx: Context): Promise<string[]> {
     ['архивный ингредиент', addArchivedIngredient],
     ['восстановленные заказы', reopenSomeOrders],
     ['объединённый заказ', mergeTwoOrders],
+    ['роли «Старший официант», «Владелец», «Кладовщик»', addAccessVariety],
+    ['история журнала событий', addHistoryEvents],
   ];
   const added: string[] = [];
   for (const [label, part] of parts) if (await part(ctx)) added.push(label);
@@ -1564,17 +1591,8 @@ async function addTeamVariety(ctx: Context): Promise<boolean> {
       await services.roles.create(
         {
           name: 'Менеджер',
-          description: 'Отчёты, склад и меню — без работы на кассе',
-          permissions: [
-            Permission.DashboardView,
-            Permission.ReportsView,
-            Permission.ShiftsView,
-            Permission.MenuView,
-            Permission.MenuManage,
-            Permission.StockView,
-            Permission.StockManage,
-            Permission.TeamView,
-          ],
+          description: 'Отчёты, склад, меню и финансы — без работы на кассе',
+          permissions: MANAGER_PERMISSIONS,
         },
         owner,
       )
@@ -1586,11 +1604,7 @@ async function addTeamVariety(ctx: Context): Promise<boolean> {
       {
         name: 'Стажёр',
         description: 'Первая неделя: только приём заказов',
-        permissions: [
-          Permission.PosAccess,
-          Permission.OrdersCreate,
-          Permission.OrdersServe,
-        ],
+        permissions: TRAINEE_PERMISSIONS,
       },
       owner,
     );
@@ -1844,11 +1858,11 @@ async function run(): Promise<void> {
     const today = todayInTimeZone(ctx.timeZone);
     const firstDay = addDays(today, -HISTORY_DAYS);
     const started = Date.now();
+    const [{ now: startedAt }] =
+      await ctx.db.query<{ now: Date }[]>(`SELECT now() AS now`);
+    const setupAt = zonedInstant(addDays(firstDay, -1), 18, 0, ctx.timeZone);
     say('Создаю справочники: залы, столы, меню, склад, сотрудники…');
-    await seedCatalogue(
-      ctx,
-      zonedInstant(addDays(firstDay, -1), 18, 0, ctx.timeZone),
-    );
+    await seedCatalogue(ctx, setupAt);
 
     let totalOrders = 0;
     for (let offset = HISTORY_DAYS; offset >= 1; offset -= 1) {
@@ -1865,15 +1879,19 @@ async function run(): Promise<void> {
     const todayStats = await simulateToday(ctx, today);
     await enrichDemo(ctx);
     await fillTodayGaps(ctx);
+    await addTodayActions(ctx);
     await renumberOrders(ctx);
     // Staff sign-ins for every working day (also sets users.last_login_at).
     await backfillLogins(ctx);
     await backfillPrints(ctx);
+    // «Журнал событий»: the history from the data, setup on the eve of day one.
+    await rebuildAuditLog(ctx);
+    await redateSetupEvents(ctx, startedAt, setupAt);
     say(
       `Готово за ${Math.round((Date.now() - started) / 1000)} с: ${totalOrders + todayStats.paid} оплаченных/отменённых заказов за ${HISTORY_DAYS} дней и сегодня, ${todayStats.open} открытых заказов, смена сегодня открыта.`,
     );
     say(
-      `Пароль сотрудников: ${STAFF_PASSWORD} (логины: ${STAFF.map((member) => member.login).join(', ')})`,
+      `Пароль сотрудников: ${STAFF_PASSWORD} (логины: ${STAFF.map((member) => member.login).join(', ')}, nodira — менеджер, akmal — «Только дашборд», rustam — «Управление остатками»)`,
     );
   } finally {
     await app.close();

@@ -16,6 +16,7 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   RequireAnyPermission,
   RequirePermissions,
@@ -31,6 +32,7 @@ import {
   PRINT_MAX_PAGES,
   PrintingService,
 } from './printing.service';
+import type { AuthUser } from '../../common/types/auth-user';
 
 @ApiTags('Printers')
 @Controller('printers')
@@ -41,14 +43,14 @@ export class PrintersController {
   ) {}
 
   @Get()
-  @RequirePermissions(Permission.SettingsManage)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: PrinterListQueryDto) {
     return this.printers.list(query);
   }
 
   @Get('options')
   @RequireAnyPermission(
-    Permission.MenuView,
+    Permission.AdminManage,
     Permission.SettingsManage,
     Permission.PosAccess,
   )
@@ -57,13 +59,13 @@ export class PrintersController {
   }
 
   @Post()
-  @RequirePermissions(Permission.SettingsManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreatePrinterDto) {
     return this.printers.create(dto);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.SettingsManage)
+  @RequirePermissions(Permission.AdminManage)
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdatePrinterDto) {
     return this.printers.update(id, dto);
   }
@@ -79,6 +81,8 @@ export class PrintersController {
     Permission.PosAccess,
     Permission.ReportsView,
     Permission.SettingsManage,
+    Permission.AdminManage,
+    Permission.ShiftsManage,
   )
   @UseInterceptors(
     FilesInterceptor('pages', PRINT_MAX_PAGES, {
@@ -92,10 +96,14 @@ export class PrintersController {
     return this.printing.printImages(id, files ?? []);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.SettingsManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.printers.delete(id);
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.printers.delete(id, actor);
   }
 }

@@ -16,7 +16,14 @@ import {
   OrderType,
   PaymentMethodType,
 } from '../../common/constants/enums';
-import { Permission } from '../../common/constants/permissions';
+import {
+  formatQuantity,
+  ORDER_TYPE_LABELS,
+} from '../../common/constants/labels';
+import {
+  Permission,
+  WAITER_PERMISSION,
+} from '../../common/constants/permissions';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
@@ -34,6 +41,8 @@ import {
   sumMoney,
 } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 import { HallsService } from '../halls/halls.service';
 import { DishesService } from '../menu/dishes.service';
 import { PaymentMethodsService } from '../payment-methods/payment-methods.service';
@@ -47,9 +56,11 @@ import type {
   AddItemsDto,
   CancelItemDto,
   CancelOrderDto,
+  ChangeOrderTypeDto,
   ChangeWaiterDto,
   CreateOrderDto,
   DiscountDto,
+  LockOrderDto,
   MergeOrderDto,
   MoveOrderDto,
   OrderLineDto,
@@ -71,6 +82,12 @@ import { PaymentsRepository } from './repo/payments.repository';
 
 const userRef = (user: { id: number; fullName: string } | null | undefined) =>
   user ? { id: user.id, fullName: user.fullName } : null;
+
+/**
+ * «Блокировка стола» lives as long as the editing screen keeps sending
+ * heartbeats (every 30 s); a lock older than this is treated as free.
+ */
+export const ORDER_LOCK_TTL_MS = 90_000;
 
 const formatSum = (value: number) =>
   `${Math.round(value)
@@ -97,6 +114,7 @@ export class OrdersService {
     private readonly paymentMethods: PaymentMethodsService,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
     config: ConfigService,
   ) {
     this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
@@ -133,6 +151,7 @@ export class OrdersService {
                 precheckAt: order.precheckAt,
                 precheckCount: order.precheckCount,
                 waiter: userRef(order.waiter),
+                lock: this.lockView(order),
               }
             : null,
         };
@@ -170,6 +189,27 @@ export class OrdersService {
       ),
       sum,
     };
+  }
+
+  /**
+   * An order as one employee may see it: their own (as its waiter or
+   * creator), anyone's with «Управление чужими столами», «Просмотр заказа» or
+   * the reports. A waiter without these never sees a colleague's bill.
+   */
+  async getForViewer(id: number, actor: AuthUser) {
+    const order = await this.getDetail(id);
+    const owns =
+      order.waiter?.id === actor.id ||
+      (order.waiter === null && order.createdBy?.id === actor.id);
+    if (
+      !owns &&
+      !hasPermission(actor, Permission.OrdersManageAll) &&
+      !hasPermission(actor, Permission.OrdersPreview) &&
+      !hasPermission(actor, Permission.ReportsView)
+    ) {
+      throw new ForbiddenException('Это заказ другого официанта');
+    }
+    return order;
   }
 
   async getDetail(id: number) {
@@ -253,6 +293,7 @@ export class OrdersService {
     const addedItemIds = await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const added = await this.appendItems(order, dto.items, actor);
       this.notify();
       return added;
@@ -269,6 +310,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const item = await this.items.findByIdForUpdate(itemId);
       if (!item || item.orderId !== orderId)
         throw new NotFoundException('Позиция не найдена');
@@ -322,6 +364,12 @@ export class OrdersService {
         });
       }
       await this.recalculate(order, { resetPrecheck: true });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderItemCancel,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${await this.describe(order)}: отменено «${item.name}» × ${formatQuantity(quantity)} на ${formatSum(mulMoney(item.price, quantity))}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
+      });
       this.notify();
     });
     return this.getDetail(orderId);
@@ -331,6 +379,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const isDelivery = order.type === OrderType.Delivery;
       if (!isDelivery && (dto.deliveryAddress || dto.deliveryFee)) {
         throw new BadRequestException(
@@ -369,11 +418,12 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       if (order.waiterId === dto.waiterId) return;
       if (
         !(await this.users.isActiveWithPermission(
           dto.waiterId,
-          Permission.OrdersServe,
+          WAITER_PERMISSION,
         ))
       ) {
         throw new BadRequestException(
@@ -381,6 +431,16 @@ export class OrdersService {
         );
       }
       await this.orders.update(orderId, { waiterId: dto.waiterId });
+      const before = order.waiterId
+        ? await this.users.getFullName(order.waiterId)
+        : null;
+      const after = await this.users.getFullName(dto.waiterId);
+      await this.audit.record(actor, {
+        action: AuditAction.OrderWaiter,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${await this.describe(order)}: официант ${before ?? 'не назначен'} → ${after ?? '—'}`,
+      });
       this.notify();
     });
     return this.getDetail(orderId);
@@ -390,6 +450,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       if (order.type !== OrderType.Table) {
         throw new BadRequestException(
           'Перенос на другой стол доступен только для заказов за столом',
@@ -399,7 +460,14 @@ export class OrdersService {
         throw new BadRequestException('Заказ уже находится за этим столом');
       }
       const table = await this.halls.getTableForOrder(dto.tableId);
+      const from = await this.describe(order);
       await this.orders.update(orderId, { tableId: table.id });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderMove,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${from} перенесён за «${table.name}»`,
+      });
       this.notify();
     });
     return this.getDetail(orderId);
@@ -421,6 +489,8 @@ export class OrdersService {
       const target = first.id === orderId ? second : first;
       this.assertCanModify(source, actor);
       this.assertCanModify(target, actor);
+      this.assertNotLocked(source, actor);
+      this.assertNotLocked(target, actor);
 
       await this.items.moveAll(source.id, target.id);
       const guests =
@@ -439,6 +509,14 @@ export class OrdersService {
         total: 0,
         closedAt: new Date(),
         closedById: actor.id,
+        lockedById: null,
+        lockedAt: null,
+      });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderMerge,
+        entityType: 'order',
+        entityId: target.id,
+        summary: `${await this.describe(source)} объединён с заказом ${await this.describe(target)}`,
       });
       this.notify();
     });
@@ -449,6 +527,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const value = money(dto.value);
       const remove = dto.type === null || value === 0;
       if (!remove && dto.type === DiscountType.Percent && value > 100) {
@@ -468,6 +547,18 @@ export class OrdersService {
         discountValue: order.discountValue,
       });
       await this.recalculate(order, { resetPrecheck: true });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderDiscount,
+        entityType: 'order',
+        entityId: orderId,
+        summary: remove
+          ? `${await this.describe(order)}: скидка снята`
+          : `${await this.describe(order)}: скидка ${
+              dto.type === DiscountType.Percent
+                ? `${formatQuantity(value)}%`
+                : formatSum(value)
+            } (−${formatSum(order.discountAmount)})`,
+      });
       this.notify();
     });
     return this.getDetail(orderId);
@@ -477,6 +568,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       if ((await this.items.countActive(orderId)) === 0) {
         throw new ConflictException('В заказе нет позиций');
       }
@@ -528,6 +620,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const shift = await this.shifts.requireOpenShift();
       if ((await this.items.countActive(orderId)) === 0) {
         throw new ConflictException(
@@ -601,6 +694,8 @@ export class OrdersService {
         waiterPercent: settings.waiterCommissionPercent,
         closedAt: new Date(),
         closedById: actor.id,
+        lockedById: null,
+        lockedAt: null,
       });
       this.notify(['dashboard', 'shift']);
     });
@@ -611,6 +706,7 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
       const active = await this.items.findActiveByOrder(orderId);
       const returnToStock = dto.returnToStock ?? true;
       if (active.length && returnToStock) {
@@ -635,6 +731,14 @@ export class OrdersService {
         cancelledAt: now,
         cancelledById: actor.id,
         cancelReason: dto.reason,
+        lockedById: null,
+        lockedAt: null,
+      });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderCancel,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${await this.describe(order)} отменён на сумму ${formatSum(order.total)}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
       });
       this.notify(['dashboard', 'shift']);
     });
@@ -642,11 +746,17 @@ export class OrdersService {
   }
 
   /**
-   * Returns a paid order to work: a wrong payment method, the guest orders
-   * more, or a refund (reopen, then cancel). Payments are never deleted —
-   * each method's net amount is reversed by a negative row in the open
-   * shift, so closed shifts keep their figures and the current drawer is
-   * corrected by exactly what is given back.
+   * «Восстановить заказ» — brings a paid or a cancelled order back to work.
+   *
+   * Paid: a wrong payment method, the guest orders more, or a refund (reopen,
+   * then cancel). Payments are never deleted — each method's net amount is
+   * reversed by a negative row in the open shift, so closed shifts keep
+   * their figures and the current drawer is corrected by exactly what is
+   * given back.
+   *
+   * Cancelled: the lines cancelled together with the order come back; the
+   * stock they returned is taken from sale again (the usual rules about
+   * negative stock apply).
    */
   async reopen(orderId: number, dto: ReopenOrderDto, actor: AuthUser) {
     const tableBusy = new ConflictException(
@@ -655,11 +765,14 @@ export class OrdersService {
     await this.tx.run(async () => {
       const order = await this.orders.findByIdForUpdate(orderId);
       if (!order) throw new NotFoundException('Заказ не найден');
-      if (order.status !== OrderStatus.Paid) {
+      if (
+        order.status !== OrderStatus.Paid &&
+        order.status !== OrderStatus.Cancelled
+      ) {
         throw new ConflictException(
           order.status === OrderStatus.Open
             ? 'Заказ уже открыт'
-            : 'Вернуть в работу можно только оплаченный заказ',
+            : 'Восстановить можно только оплаченный или отменённый заказ',
         );
       }
       this.assertCanModify(order, actor);
@@ -671,19 +784,41 @@ export class OrdersService {
         throw tableBusy;
       }
 
-      const held = await this.payments.netByMethod(orderId);
-      await this.payments.insertMany(
-        [...held.entries()]
-          .filter(([, amount]) => amount > 0)
-          .map(([methodId, amount]) => ({
-            orderId,
-            methodId,
-            amount: money(-amount),
-            isReversal: true,
-            shiftId: shift.id,
-            cashierId: actor.id,
-          })),
-      );
+      const wasPaid = order.status === OrderStatus.Paid;
+      let details: string;
+      if (wasPaid) {
+        const held = await this.payments.netByMethod(orderId);
+        await this.payments.insertMany(
+          [...held.entries()]
+            .filter(([, amount]) => amount > 0)
+            .map(([methodId, amount]) => ({
+              orderId,
+              methodId,
+              amount: money(-amount),
+              isReversal: true,
+              shiftId: shift.id,
+              cashierId: actor.id,
+            })),
+        );
+        details = `был оплачен на ${formatSum(order.paidAmount)}, оплата сторнирована`;
+      } else {
+        const lines = order.cancelledAt
+          ? await this.items.findCancelledWithOrder(orderId, order.cancelledAt)
+          : [];
+        const returned = lines.filter((line) => line.stockReturned);
+        if (returned.length) {
+          await this.stock.consumeForSale(
+            returned.map((line) => ({
+              dishId: line.dishId,
+              quantity: line.quantity,
+            })),
+            { orderId, userId: actor.id, comment: dto.reason },
+          );
+        }
+        await this.items.restore(lines.map((line) => line.id));
+        details = `был отменён (${order.cancelReason ?? 'без причины'}), позиций возвращено: ${lines.length}`;
+      }
+
       try {
         await this.orders.update(orderId, {
           status: OrderStatus.Open,
@@ -693,6 +828,9 @@ export class OrdersService {
           waiterPercent: 0,
           closedAt: null,
           closedById: null,
+          cancelledAt: null,
+          cancelledById: null,
+          cancelReason: null,
           precheckAt: null,
           reopenedAt: new Date(),
           reopenedById: actor.id,
@@ -704,9 +842,142 @@ export class OrdersService {
         if (isUniqueViolation(error, 'uq_orders_open_table')) throw tableBusy;
         throw error;
       }
+      if (!wasPaid) {
+        Object.assign(order, { status: OrderStatus.Open });
+        await this.recalculate(order);
+      }
+      await this.audit.record(actor, {
+        action: AuditAction.OrderReopen,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${await this.describe(order)} восстановлен: ${details}. Причина: ${dto.reason}`,
+        details: { from: wasPaid ? 'PAID' : 'CANCELLED' },
+      });
       this.notify(['dashboard', 'shift']);
     });
     return this.getDetail(orderId);
+  }
+
+  /**
+   * «Сменить тип заказа»: стол ⇄ с собой / доставка / зал. The service charge
+   * follows the new type (the hall's own percent for a table), the delivery
+   * fee exists only for delivery, the bill has to be printed again.
+   */
+  async changeType(orderId: number, dto: ChangeOrderTypeDto, actor: AuthUser) {
+    await this.tx.run(async () => {
+      const order = await this.lockOpenOrder(orderId);
+      this.assertCanModify(order, actor);
+      this.assertNotLocked(order, actor);
+      if (order.type === dto.type && dto.type !== OrderType.Table) {
+        throw new BadRequestException('Заказ уже этого типа');
+      }
+      if (
+        dto.type === OrderType.Table &&
+        order.type === OrderType.Table &&
+        order.tableId === dto.tableId
+      ) {
+        throw new BadRequestException('Заказ уже за этим столом');
+      }
+      const table =
+        dto.type === OrderType.Table
+          ? await this.halls.getTableForOrder(dto.tableId as number)
+          : null;
+      const isDelivery = dto.type === OrderType.Delivery;
+      const phone = dto.customerPhone ?? order.customerPhone;
+      const address = dto.deliveryAddress ?? order.deliveryAddress;
+      if (isDelivery && !phone)
+        throw new BadRequestException('Укажите телефон клиента');
+      if (isDelivery && !address)
+        throw new BadRequestException('Укажите адрес доставки');
+
+      const settings = await this.settings.get();
+      const servicePercent =
+        table?.hall.servicePercent ??
+        (settings.serviceChargeOrderTypes.includes(dto.type)
+          ? settings.serviceChargePercent
+          : 0);
+      const before = await this.describe(order);
+      const fromType = order.type;
+      const patch: Partial<Order> = {
+        type: dto.type,
+        tableId: table?.id ?? null,
+        servicePercent,
+        customerPhone: phone ?? null,
+        customerName: dto.customerName ?? order.customerName,
+        deliveryAddress: isDelivery ? address : null,
+        deliveryFee: isDelivery
+          ? money(dto.deliveryFee ?? order.deliveryFee ?? 0)
+          : 0,
+      };
+      try {
+        await this.orders.update(orderId, patch);
+      } catch (error) {
+        if (isUniqueViolation(error, 'uq_orders_open_table')) {
+          throw new ConflictException('За этим столом уже открыт другой заказ');
+        }
+        throw error;
+      }
+      Object.assign(order, patch);
+      await this.recalculate(order, { resetPrecheck: true });
+      await this.audit.record(actor, {
+        action: AuditAction.OrderType,
+        entityType: 'order',
+        entityId: orderId,
+        summary: `${before}: тип «${ORDER_TYPE_LABELS[fromType]}» → «${ORDER_TYPE_LABELS[dto.type]}»${table ? ` («${table.name}»)` : ''}`,
+      });
+      this.notify();
+    });
+    return this.getDetail(orderId);
+  }
+
+  /**
+   * Takes (or renews) «блокировку стола» for the employee whose screen has
+   * the order open. Someone else's live lock is refused with ORDER_LOCKED —
+   * unless `force` and «Снять блокировку стола», then it is taken over.
+   */
+  async lock(orderId: number, dto: LockOrderDto, actor: AuthUser) {
+    const result = await this.tx.run(async () => {
+      const order = await this.lockOpenOrder(orderId);
+      this.assertCanModify(order, actor);
+      const holder = this.liveLockHolder(order, actor);
+      if (holder !== null) {
+        if (!dto.force) throw await this.lockedError(holder);
+        if (!hasPermission(actor, Permission.TablesUnlock)) {
+          throw new ForbiddenException(
+            'Недостаточно прав, чтобы снять блокировку стола',
+          );
+        }
+        const name = (await this.users.getFullName(holder)) ?? '—';
+        await this.audit.record(actor, {
+          action: AuditAction.OrderUnlock,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${await this.describe(order)}: снята блокировка, заказ редактировал(а) ${name}`,
+        });
+      }
+      const changed = order.lockedById !== actor.id || !this.isLive(order);
+      const lockedAt = new Date();
+      await this.orders.update(orderId, { lockedById: actor.id, lockedAt });
+      return { changed, lockedAt };
+    });
+    if (result.changed) this.realtime.invalidate(['board', 'orders']);
+    return {
+      lock: {
+        user: { id: actor.id, fullName: actor.fullName },
+        lockedAt: result.lockedAt,
+      },
+    };
+  }
+
+  /** The screen was closed: frees the lock if this employee holds it. */
+  async unlock(orderId: number, actor: AuthUser) {
+    const released = await this.tx.run(async () => {
+      const order = await this.orders.findByIdForUpdate(orderId);
+      if (!order || order.lockedById !== actor.id) return false;
+      await this.orders.update(orderId, { lockedById: null, lockedAt: null });
+      return true;
+    });
+    if (released) this.realtime.invalidate(['board', 'orders']);
   }
 
   // ─────────────────────────────── Internals ───────────────────────────────
@@ -801,6 +1072,60 @@ export class OrdersService {
     return order;
   }
 
+  private isLive(order: Pick<Order, 'lockedAt'>): boolean {
+    return (
+      order.lockedAt !== null &&
+      Date.now() - new Date(order.lockedAt).getTime() < ORDER_LOCK_TTL_MS
+    );
+  }
+
+  /** Who else holds a live lock on the order (null — free or mine). */
+  private liveLockHolder(order: Order, actor: AuthUser): number | null {
+    if (order.lockedById === null || order.lockedById === actor.id) return null;
+    return this.isLive(order) ? order.lockedById : null;
+  }
+
+  private async lockedError(holderId: number) {
+    const name = (await this.users.getFullName(holderId)) ?? 'другой сотрудник';
+    return new ConflictException({
+      message: `Стол заблокирован: заказ сейчас редактирует ${name}`,
+      code: 'ORDER_LOCKED',
+      lockedBy: { id: holderId, fullName: name },
+    });
+  }
+
+  /** Changes wait while another employee has the order open on their screen. */
+  private assertNotLocked(order: Order, actor: AuthUser): void {
+    const holder = this.liveLockHolder(order, actor);
+    if (holder !== null) {
+      throw new ConflictException({
+        message:
+          'Стол заблокирован: заказ сейчас открыт у другого сотрудника. Дождитесь, пока он закончит, или снимите блокировку',
+        code: 'ORDER_LOCKED',
+        lockedBy: { id: holder, fullName: null },
+      });
+    }
+  }
+
+  /** «Заказ #412 (Стол 5)» — how an order is named in the log. */
+  private async describe(order: Order): Promise<string> {
+    if (order.tableId !== null) {
+      const table = await this.halls.getTable(order.tableId).catch(() => null);
+      if (table) return `Заказ #${order.number} («${table.name}»)`;
+    }
+    return `Заказ #${order.number} (${ORDER_TYPE_LABELS[order.type]})`;
+  }
+
+  private lockView(order: Order) {
+    if (order.lockedById === null || !this.isLive(order)) return null;
+    return {
+      user: order.lockedBy
+        ? { id: order.lockedBy.id, fullName: order.lockedBy.fullName }
+        : { id: order.lockedById, fullName: '' },
+      lockedAt: order.lockedAt,
+    };
+  }
+
   /** Waiters work only with their own orders unless allowed to manage all. */
   private assertCanModify(order: Order, actor: AuthUser): void {
     if (hasPermission(actor, Permission.OrdersManageAll)) return;
@@ -812,7 +1137,7 @@ export class OrdersService {
 
   private async resolveWaiter(requested: number | undefined, actor: AuthUser) {
     const actorServes =
-      !actor.isSuperadmin && actor.permissions.includes(Permission.OrdersServe);
+      !actor.isSuperadmin && actor.permissions.includes(WAITER_PERMISSION);
     if (requested === undefined) return actorServes ? actor.id : null;
     if (
       requested !== actor.id &&
@@ -823,10 +1148,7 @@ export class OrdersService {
       );
     }
     if (
-      !(await this.users.isActiveWithPermission(
-        requested,
-        Permission.OrdersServe,
-      ))
+      !(await this.users.isActiveWithPermission(requested, WAITER_PERMISSION))
     ) {
       throw new BadRequestException(
         'Выбранный сотрудник не может обслуживать заказы',
@@ -890,6 +1212,7 @@ export class OrdersService {
       precheckAt: order.precheckAt,
       precheckCount: order.precheckCount,
       reopenCount: order.reopenCount,
+      lock: order.status === OrderStatus.Open ? this.lockView(order) : null,
       createdAt: order.createdAt,
       closedAt: order.closedAt,
     };

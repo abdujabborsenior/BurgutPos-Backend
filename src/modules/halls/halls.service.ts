@@ -22,6 +22,8 @@ import type { DiningTable } from './entities/dining-table.entity';
 import type { Hall } from './entities/hall.entity';
 import { HallsRepository } from './repo/halls.repository';
 import { TablesRepository } from './repo/tables.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 
 const MAX_BULK_TABLES = 100;
 
@@ -32,6 +34,7 @@ export class HallsService {
     private readonly tables: TablesRepository,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   // ─────────────────────────────── Halls ───────────────────────────────
@@ -105,9 +108,9 @@ export class HallsService {
     return this.getHall(id);
   }
 
-  async deleteHall(id: number): Promise<void> {
+  async deleteHall(id: number, actor?: AuthUser): Promise<void> {
     await this.tx.run(async () => {
-      await this.getHall(id);
+      const hall = await this.getHall(id);
       const tablesCount = await this.halls.countTables(id);
       if (tablesCount > 0) {
         throw new ConflictException(
@@ -115,6 +118,14 @@ export class HallsService {
         );
       }
       await this.halls.delete(id);
+      if (actor) {
+        await this.audit.record(actor, {
+          action: AuditAction.RecordDelete,
+          entityType: 'hall',
+          entityId: id,
+          summary: `Удалено навсегда: зал «${hall.name}»`,
+        });
+      }
     });
     this.realtime.invalidate(['board', 'halls']);
   }
@@ -257,8 +268,8 @@ export class HallsService {
     return this.toTableView(await this.getTable(id));
   }
 
-  async deleteTable(id: number): Promise<void> {
-    await this.getTable(id);
+  async deleteTable(id: number, actor?: AuthUser): Promise<void> {
+    const table = await this.getTable(id);
     try {
       await this.tables.delete(id);
     } catch (error) {
@@ -268,6 +279,14 @@ export class HallsService {
         );
       }
       throw error;
+    }
+    if (actor) {
+      await this.audit.record(actor, {
+        action: AuditAction.RecordDelete,
+        entityType: 'table',
+        entityId: id,
+        summary: `Удалено навсегда: стол «${table.name}»`,
+      });
     }
     this.realtime.invalidate(['board', 'halls']);
   }

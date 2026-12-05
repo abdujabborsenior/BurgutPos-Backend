@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { OrderItemStatus } from '../../../common/constants/enums';
 import { BaseRepository } from '../../../database/base.repository';
 import { OrderItem } from '../entities/order-item.entity';
@@ -77,6 +77,32 @@ export class OrderItemsRepository extends BaseRepository<OrderItem> {
     await this.repo.update(
       { orderId, status: OrderItemStatus.Active },
       { ...patch, status: OrderItemStatus.Cancelled },
+    );
+  }
+
+  /** The lines cancelled together with the order (same moment), for restoring it. */
+  findCancelledWithOrder(
+    orderId: number,
+    cancelledAt: Date,
+  ): Promise<OrderItem[]> {
+    return this.repo.find({
+      where: { orderId, status: OrderItemStatus.Cancelled, cancelledAt },
+      order: { id: 'ASC' },
+    });
+  }
+
+  /** Puts cancelled lines back into the order (a cancelled order is restored). */
+  async restore(ids: number[]): Promise<void> {
+    if (!ids.length) return;
+    await this.repo.update(
+      { id: In(ids) },
+      {
+        status: OrderItemStatus.Active,
+        cancelledById: null,
+        cancelledAt: null,
+        cancelReason: null,
+        stockReturned: null,
+      },
     );
   }
 

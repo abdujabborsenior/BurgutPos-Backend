@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -18,7 +19,8 @@ import {
   INGREDIENT_UNIT_LABELS,
   LOCATION_LABELS,
 } from '../../common/constants/labels';
-import type { AuthUser } from '../../common/types/auth-user';
+import { Permission } from '../../common/constants/permissions';
+import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
 import {
@@ -32,6 +34,8 @@ import {
 } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import type { Dish } from '../menu/entities/dish.entity';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { SettingsService } from '../settings/settings.service';
 import type {
@@ -92,6 +96,7 @@ export class StockService {
     private readonly settings: SettingsService,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
     config: ConfigService,
   ) {
     this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
@@ -99,13 +104,19 @@ export class StockService {
 
   // ────────────────────────────── Balance ──────────────────────────────
 
-  async balance(query: BalanceQueryDto) {
+  /**
+   * «Управление остатками» (without «Склад») sees only the dishes whose stock
+   * is counted — «назначенные товары».
+   */
+  async balance(query: BalanceQueryDto, actor?: AuthUser) {
+    const quantitiesOnly =
+      actor !== undefined && !hasPermission(actor, Permission.StockManage);
     const [items, total] = await this.levels.balance({
       page: query.page,
       limit: query.limit,
       search: query.search,
       categoryId: query.categoryId,
-      tracked: query.tracked,
+      tracked: quantitiesOnly ? true : query.tracked,
       sortBy: query.sortBy,
       sortOrder: query.sortOrder ?? 'ASC',
     });
@@ -208,6 +219,12 @@ export class StockService {
           dto.reason,
         ),
       ]);
+      await this.audit.record(actor, {
+        action: AuditAction.StockWriteOff,
+        entityType: 'dish',
+        entityId: dishId,
+        summary: `Списание «${dish.name}» ${formatQuantity(quantity)} ${DISH_UNIT_LABELS[dish.unit]} (${LOCATION_LABELS[dto.location]}). Причина: ${dto.reason}`,
+      });
     });
     this.realtime.invalidate(['stock', 'menu']);
     return this.dishView(dishId);
@@ -218,9 +235,21 @@ export class StockService {
     if (dto.saleQty === undefined && dto.warehouseQty === undefined) {
       throw new BadRequestException('Укажите остаток');
     }
+    // «Управление остатками»: only the quantity in sale of a counted dish.
+    const quantitiesOnly = !hasPermission(actor, Permission.StockManage);
+    if (quantitiesOnly && dto.warehouseQty !== undefined) {
+      throw new ForbiddenException(
+        'Недостаточно прав: можно менять только количество в продаже',
+      );
+    }
     await this.tx.run(async () => {
       const dish = await this.lockDish(dishId);
       this.assertDishActive(dish);
+      if (quantitiesOnly && !dish.trackStock) {
+        throw new ForbiddenException(
+          `Для «${dish.name}» не ведётся учёт остатка`,
+        );
+      }
       // Targets are resolved under the row lock, so «добавить»/«убрать» count
       // from what the dish holds right now and never overwrite a sale that
       // landed while the window was open.
@@ -278,6 +307,21 @@ export class StockService {
         );
       }
       await this.movements.insert(rows);
+      const parts: string[] = [];
+      if (saleDelta !== 0)
+        parts.push(
+          `в продаже ${formatQuantity(dish.saleQty)} → ${formatQuantity(row.saleQty)}`,
+        );
+      if (warehouseDelta !== 0)
+        parts.push(
+          `на складе ${formatQuantity(dish.warehouseQty)} → ${formatQuantity(row.warehouseQty)}`,
+        );
+      await this.audit.record(actor, {
+        action: AuditAction.StockAdjust,
+        entityType: 'dish',
+        entityId: dishId,
+        summary: `Остаток «${dish.name}»: ${parts.join(', ')} ${DISH_UNIT_LABELS[dish.unit]}${dto.comment ? `. ${dto.comment}` : ''}`,
+      });
     });
     this.realtime.invalidate(['stock', 'menu']);
     return this.dishView(dishId);
@@ -311,6 +355,12 @@ export class StockService {
           dto.reason,
         ),
       ]);
+      await this.audit.record(actor, {
+        action: AuditAction.StockWriteOff,
+        entityType: 'ingredient',
+        entityId: ingredientId,
+        summary: `Списание ингредиента «${ingredient.name}» ${formatQuantity(quantity)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}. Причина: ${dto.reason}`,
+      });
     });
     this.realtime.invalidate(['stock']);
   }
@@ -338,6 +388,12 @@ export class StockService {
           dto.comment ?? 'Инвентаризация',
         ),
       ]);
+      await this.audit.record(actor, {
+        action: AuditAction.StockAdjust,
+        entityType: 'ingredient',
+        entityId: ingredientId,
+        summary: `Остаток ингредиента «${ingredient.name}»: ${formatQuantity(ingredient.quantity)} → ${formatQuantity(row?.quantity ?? target)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
+      });
     });
     this.realtime.invalidate(['stock']);
   }

@@ -11,9 +11,12 @@ import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
 import { addMoney, compare, money, subMoney } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import type {
   CashOperationDto,
+  CashOperationListQueryDto,
   CloseShiftDto,
   OpenShiftDto,
   ShiftListQueryDto,
@@ -28,6 +31,11 @@ import {
 const userRef = (user: { id: number; fullName: string } | null | undefined) =>
   user ? { id: user.id, fullName: user.fullName } : null;
 
+const formatSum = (value: number) =>
+  `${Math.round(value)
+    .toLocaleString('ru-RU')
+    .replace(/\u00a0/g, ' ')} сум`;
+
 @Injectable()
 export class ShiftsService {
   private readonly timeZone: string;
@@ -37,6 +45,7 @@ export class ShiftsService {
     private readonly cashOperations: CashOperationsRepository,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
     config: ConfigService,
   ) {
     this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
@@ -101,12 +110,19 @@ export class ShiftsService {
     const shift = await this.tx.run(async () => {
       if (await this.shifts.findOpen())
         throw new ConflictException('Смена уже открыта');
-      return this.shifts.create({
+      const created = await this.shifts.create({
         status: ShiftStatus.Open,
         openedById: actor.id,
         openingCash: money(dto.openingCash),
         openComment: dto.comment ?? null,
       });
+      await this.audit.record(actor, {
+        action: AuditAction.ShiftOpen,
+        entityType: 'shift',
+        entityId: created.id,
+        summary: `Смена №${created.id} открыта, в кассе ${formatSum(created.openingCash)}`,
+      });
+      return created;
     });
     this.realtime.invalidate(['shift', 'dashboard']);
     return this.detail(shift.id);
@@ -123,14 +139,27 @@ export class ShiftsService {
         );
       }
       const aggregates = await this.shifts.aggregates(shift.id);
+      const expected = this.expectedCash(shift, aggregates);
+      const counted = money(dto.closingCash);
       await this.shifts.update(shift.id, {
         status: ShiftStatus.Closed,
         closedAt: new Date(),
         closedById: actor.id,
-        closingCash: money(dto.closingCash),
-        expectedCash: this.expectedCash(shift, aggregates),
+        closingCash: counted,
+        expectedCash: expected,
         revenue: money(aggregates.revenue),
         closeComment: dto.comment ?? null,
+      });
+      const difference = subMoney(counted, expected);
+      await this.audit.record(actor, {
+        action: AuditAction.ShiftClose,
+        entityType: 'shift',
+        entityId: shift.id,
+        summary: `Смена №${shift.id} закрыта: выручка ${formatSum(aggregates.revenue)}, в кассе ${formatSum(counted)}${
+          difference === 0
+            ? ', без расхождения'
+            : `, ${difference > 0 ? 'излишек' : 'недостача'} ${formatSum(Math.abs(difference))}`
+        }`,
       });
       return shift.id;
     });
@@ -161,10 +190,49 @@ export class ShiftsService {
         comment: dto.comment,
         createdById: actor.id,
       });
+      const isIn = dto.type === CashOperationType.In;
+      await this.audit.record(actor, {
+        action: isIn ? AuditAction.CashIn : AuditAction.CashOut,
+        entityType: 'shift',
+        entityId: shift.id,
+        summary: `${isIn ? 'Приход' : 'Расход'} ${formatSum(dto.amount)} (смена №${shift.id}): ${dto.comment}`,
+      });
       return shift.id;
     });
     this.realtime.invalidate(['shift']);
     return this.detail(shiftId);
+  }
+
+  /** «Финансы»: every cash operation of the period with приход / расход totals. */
+  async listCashOperations(query: CashOperationListQueryDto) {
+    const range = optionalDateRange(query);
+    const { items, total, totals } = await this.cashOperations.list({
+      page: query.page,
+      limit: query.limit,
+      search: query.search,
+      type: query.type,
+      userId: query.userId,
+      from: range.from,
+      until: range.until,
+      timeZone: this.timeZone,
+    });
+    return {
+      ...paginated(
+        items.map((operation) => ({
+          id: operation.id,
+          shiftId: operation.shiftId,
+          type: operation.type,
+          amount: operation.amount,
+          comment: operation.comment,
+          createdAt: operation.createdAt,
+          createdBy: userRef(operation.createdBy),
+        })),
+        total,
+        query.page,
+        query.limit,
+      ),
+      totals: { ...totals, balance: subMoney(totals.in, totals.out) },
+    };
   }
 
   /**

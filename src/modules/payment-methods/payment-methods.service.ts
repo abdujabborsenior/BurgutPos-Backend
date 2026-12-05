@@ -14,6 +14,9 @@ import type {
 } from './dto/payment-method.dto';
 import type { PaymentMethod } from './entities/payment-method.entity';
 import { PaymentMethodsRepository } from './repo/payment-methods.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
+import type { AuthUser } from '../../common/types/auth-user';
 
 const DEFAULT_METHODS: { name: string; type: PaymentMethodType }[] = [
   { name: 'Наличные', type: PaymentMethodType.Cash },
@@ -29,6 +32,7 @@ export class PaymentMethodsService {
     private readonly methods: PaymentMethodsRepository,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   list(query: PaymentMethodListQueryDto) {
@@ -116,7 +120,7 @@ export class PaymentMethodsService {
     return this.getById(id);
   }
 
-  async delete(id: number): Promise<void> {
+  async delete(id: number, actor?: AuthUser): Promise<void> {
     await this.tx.run(async () => {
       const method = await this.getById(id);
       if ((await this.methods.countPayments(id)) > 0) {
@@ -130,6 +134,14 @@ export class PaymentMethodsService {
         );
       }
       await this.methods.delete(id);
+      if (actor) {
+        await this.audit.record(actor, {
+          action: AuditAction.RecordDelete,
+          entityType: 'payment_method',
+          entityId: id,
+          summary: `Удалено навсегда: способ оплаты «${method.name}»`,
+        });
+      }
     });
     this.realtime.invalidate(['payment-methods']);
   }

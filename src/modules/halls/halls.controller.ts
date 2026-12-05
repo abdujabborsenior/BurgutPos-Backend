@@ -31,7 +31,7 @@ import {
 import { HallsService } from './halls.service';
 
 const OPTION_READERS = [
-  Permission.HallsManage,
+  Permission.AdminManage,
   Permission.PosAccess,
   Permission.ReportsView,
 ] as const;
@@ -42,7 +42,7 @@ export class HallsController {
   constructor(private readonly service: HallsService) {}
 
   @Get()
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: HallListQueryDto) {
     return this.service.listHalls(query);
   }
@@ -54,22 +54,26 @@ export class HallsController {
   }
 
   @Post()
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreateHallDto, @CurrentUser() actor: AuthUser) {
     return this.service.createHall(dto, actor);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateHallDto) {
     return this.service.updateHall(id, dto);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.HallsManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.service.deleteHall(id);
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.service.deleteHall(id, actor);
   }
 }
 
@@ -79,7 +83,7 @@ export class TablesController {
   constructor(private readonly service: HallsService) {}
 
   @Get()
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: TableListQueryDto) {
     return this.service.listTables(query);
   }
@@ -91,27 +95,31 @@ export class TablesController {
   }
 
   @Post()
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreateTableDto, @CurrentUser() actor: AuthUser) {
     return this.service.createTable(dto, actor);
   }
 
   @Post('bulk')
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   bulkCreate(@Body() dto: BulkCreateTablesDto) {
     return this.service.bulkCreateTables(dto);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.HallsManage)
+  @RequirePermissions(Permission.AdminManage)
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateTableDto) {
     return this.service.updateTable(id, dto);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.HallsManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.service.deleteTable(id);
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.service.deleteTable(id, actor);
   }
 }

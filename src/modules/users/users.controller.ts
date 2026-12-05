@@ -33,7 +33,7 @@ export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Get()
-  @RequirePermissions(Permission.TeamView)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: UserListQueryDto) {
     return this.users.list(query);
   }
@@ -41,28 +41,31 @@ export class UsersController {
   @Get('options')
   @RequireAnyPermission(
     Permission.PosAccess,
-    Permission.TeamView,
+    Permission.AdminManage,
     Permission.ReportsView,
-    Permission.StockView,
+    Permission.StockManage,
+    Permission.ShiftsManage,
+    Permission.FinanceManage,
+    Permission.AuditView,
   )
   options(@Query() query: UserOptionsQueryDto) {
     return this.users.options(query);
   }
 
   @Get(':id')
-  @RequirePermissions(Permission.TeamView)
+  @RequirePermissions(Permission.AdminManage)
   getOne(@Param('id', ParseIntPipe) id: number) {
     return this.users.getById(id);
   }
 
   @Post()
-  @RequirePermissions(Permission.TeamManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreateUserDto, @CurrentUser() actor: AuthUser) {
     return this.users.create(dto, actor);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.TeamManage)
+  @RequirePermissions(Permission.AdminManage)
   update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateUserDto,
@@ -71,9 +74,10 @@ export class UsersController {
     return this.users.update(id, dto, actor);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.TeamManage)
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
   remove(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() actor: AuthUser,

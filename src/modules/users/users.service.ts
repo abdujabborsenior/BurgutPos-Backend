@@ -16,6 +16,8 @@ import { paginated } from '../../common/types/paginated';
 import { hashPassword, verifyPassword } from '../../common/utils/password';
 import { isForeignKeyViolation } from '../../common/utils/pg-errors';
 import { TransactionService } from '../../database/transaction/transaction.service';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 import { RolesService } from '../roles/roles.service';
 import type {
   CreateUserDto,
@@ -53,6 +55,7 @@ export class UsersService {
     private readonly roles: RolesService,
     private readonly tx: TransactionService,
     private readonly events: EventEmitter2,
+    private readonly audit: AuditService,
   ) {}
 
   static toView(user: User): UserView {
@@ -137,6 +140,13 @@ export class UsersService {
         isSuperadmin: false,
         createdById: actor.id,
       });
+      const role = await this.roles.getById(dto.roleId);
+      await this.audit.record(actor, {
+        action: AuditAction.UserCreate,
+        entityType: 'user',
+        entityId: user.id,
+        summary: `Добавлен сотрудник ${dto.fullName} (логин ${dto.login}, роль «${role.name}»)`,
+      });
       return user.id;
     });
     return this.getById(id);
@@ -175,6 +185,7 @@ export class UsersService {
         patch.passwordHash = await hashPassword(dto.password);
       }
       if (Object.keys(patch).length) await this.users.update(id, patch);
+      await this.auditUpdate(user, dto, actor);
 
       const credentialsChanged =
         dto.password !== undefined ||
@@ -189,6 +200,42 @@ export class UsersService {
     return this.getById(id);
   }
 
+  /** One line per kind of change: the password is a separate event. */
+  private async auditUpdate(user: User, dto: UpdateUserDto, actor: AuthUser) {
+    const changes: string[] = [];
+    if (dto.fullName !== undefined && dto.fullName !== user.fullName)
+      changes.push(`имя «${user.fullName}» → «${dto.fullName}»`);
+    if (dto.login !== undefined && dto.login !== user.login)
+      changes.push(`логин ${user.login} → ${dto.login}`);
+    if (dto.phone !== undefined && (dto.phone || null) !== user.phone)
+      changes.push(`телефон ${dto.phone || '—'}`);
+    if (dto.roleId !== undefined && dto.roleId !== user.roleId) {
+      const role = await this.roles.getById(dto.roleId);
+      changes.push(`роль «${user.role?.name ?? '—'}» → «${role.name}»`);
+    }
+    if (dto.isActive !== undefined && dto.isActive !== user.isActive)
+      changes.push(dto.isActive ? 'снова активен' : 'деактивирован');
+    if (changes.length) {
+      await this.audit.record(actor, {
+        action: AuditAction.UserUpdate,
+        entityType: 'user',
+        entityId: user.id,
+        summary: `Сотрудник ${dto.fullName ?? user.fullName}: ${changes.join('; ')}`,
+      });
+    }
+    if (dto.password !== undefined) {
+      await this.audit.record(actor, {
+        action: AuditAction.UserPassword,
+        entityType: 'user',
+        entityId: user.id,
+        summary:
+          user.id === actor.id
+            ? `${user.fullName} сменил(а) свой пароль`
+            : `Установлен новый пароль сотруднику ${user.fullName}`,
+      });
+    }
+  }
+
   async delete(id: number, actor: AuthUser): Promise<void> {
     if (id === actor.id) {
       throw new BadRequestException(
@@ -200,7 +247,14 @@ export class UsersService {
       throw new NotFoundException('Сотрудник не найден');
     }
     try {
-      await this.users.delete(id);
+      await this.tx.run(async () => {
+        await this.users.delete(id);
+        await this.audit.record(actor, {
+          action: AuditAction.UserDelete,
+          entityType: 'user',
+          summary: `Сотрудник ${user.fullName} (логин ${user.login}) удалён навсегда`,
+        });
+      });
     } catch (error) {
       if (isForeignKeyViolation(error)) {
         throw new ConflictException(

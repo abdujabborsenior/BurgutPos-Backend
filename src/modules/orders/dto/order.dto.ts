@@ -206,6 +206,54 @@ export class ReopenOrderDto {
   reason: string;
 }
 
+/**
+ * «Сменить тип заказа»: стол ⇄ с собой / доставка / зал. A table is required
+ * for TABLE, a phone and an address for DELIVERY (taken from the order when
+ * it already has them).
+ */
+export class ChangeOrderTypeDto {
+  @IsEnum(OrderType, { message: 'Некорректный тип заказа' })
+  type: OrderType;
+
+  @ValidateIf((dto: ChangeOrderTypeDto) => dto.type === OrderType.Table)
+  @Type(() => Number)
+  @IsInt({ message: 'Выберите стол' })
+  @Min(1, { message: 'Выберите стол' })
+  tableId?: number;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(120, { message: 'Имя клиента — не более 120 символов' })
+  customerName?: string;
+
+  @IsOptional()
+  @Trim()
+  @Matches(PHONE_RE, { message: 'Укажите корректный телефон клиента' })
+  customerPhone?: string;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MinLength(3, { message: 'Укажите адрес доставки' })
+  @MaxLength(500, { message: 'Адрес — не более 500 символов' })
+  deliveryAddress?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Стоимость доставки — число' })
+  @Min(0, { message: 'Стоимость доставки не может быть отрицательной' })
+  @Max(MAX_PRICE)
+  deliveryFee?: number;
+}
+
+/** «Блокировка стола»: `force` takes over someone else's lock («Снять блокировку»). */
+export class LockOrderDto {
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
+}
+
 export class MoveOrderDto {
   @Type(() => Number)
   @IsInt({ message: 'Выберите стол' })

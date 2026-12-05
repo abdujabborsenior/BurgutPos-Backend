@@ -209,6 +209,21 @@ export class Order {
   @Column({ type: 'int', default: 0 })
   reopenCount: number;
 
+  /**
+   * «Блокировка стола»: who has the order open for editing right now. Held
+   * while their screen keeps sending heartbeats (`lockedAt`); a lock older
+   * than the TTL is free. Others can only take it over with «Снять блокировку».
+   */
+  @Column({ type: 'int', nullable: true })
+  lockedById: number | null;
+
+  @ManyToOne(() => User, { nullable: true, onDelete: 'SET NULL' })
+  @JoinColumn({ name: 'locked_by_id' })
+  lockedBy: User | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  lockedAt: Date | null;
+
   @OneToMany(() => OrderItem, (item) => item.order)
   items: OrderItem[];
 

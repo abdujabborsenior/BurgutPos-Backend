@@ -24,6 +24,8 @@ import {
   DishesRepository,
   type DishWithCounts,
 } from './repo/dishes.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class DishesService {
@@ -35,6 +37,7 @@ export class DishesService {
     private readonly images: ImageStorageService,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   async list(query: DishListQueryDto) {
@@ -112,7 +115,7 @@ export class DishesService {
     return this.getDetail(id);
   }
 
-  async update(id: number, dto: UpdateDishDto) {
+  async update(id: number, dto: UpdateDishDto, actor?: AuthUser) {
     await this.tx.run(async () => {
       const dish = await this.getEntity(id);
       const categoryId = dto.categoryId ?? dish.categoryId;
@@ -161,6 +164,18 @@ export class DishesService {
       if (dto.ingredients !== undefined) {
         await this.dishes.replaceIngredients(id, dto.ingredients);
       }
+      if (actor && dto.price !== undefined && dto.price !== dish.price) {
+        const sum = (value: number) =>
+          `${Math.round(value)
+            .toLocaleString('ru-RU')
+            .replace(/\u00a0/g, ' ')} сум`;
+        await this.audit.record(actor, {
+          action: AuditAction.DishPrice,
+          entityType: 'dish',
+          entityId: id,
+          summary: `Цена «${name}»: ${sum(dish.price)} → ${sum(dto.price)}`,
+        });
+      }
     });
     this.realtime.invalidate(['menu', 'stock']);
     return this.getDetail(id);
@@ -179,7 +194,7 @@ export class DishesService {
     this.realtime.invalidate(['menu', 'stock']);
   }
 
-  async delete(id: number): Promise<void> {
+  async delete(id: number, actor?: AuthUser): Promise<void> {
     const dish = await this.getEntity(id);
     try {
       await this.dishes.delete(id);
@@ -192,6 +207,14 @@ export class DishesService {
       throw error;
     }
     await this.images.remove(dish.imageUrl);
+    if (actor) {
+      await this.audit.record(actor, {
+        action: AuditAction.RecordDelete,
+        entityType: 'dish',
+        entityId: id,
+        summary: `Удалено навсегда: блюдо «${dish.name}»`,
+      });
+    }
     this.realtime.invalidate(['menu', 'stock']);
   }
 

@@ -7,6 +7,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { loadConfig } from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { DatabaseModule } from './database/database.module';
+import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { HallsModule } from './modules/halls/halls.module';
@@ -41,6 +42,7 @@ import { UsersModule } from './modules/users/users.module';
     DatabaseModule,
     RealtimeCoreModule,
     MediaModule,
+    AuditModule,
     AuthModule,
     UsersModule,
     RolesModule,

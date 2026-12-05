@@ -32,13 +32,13 @@ export class IngredientsController {
   constructor(private readonly ingredients: IngredientsService) {}
 
   @Get()
-  @RequirePermissions(Permission.StockView)
+  @RequirePermissions(Permission.StockManage)
   list(@Query() query: IngredientListQueryDto) {
     return this.ingredients.list(query);
   }
 
   @Get('options')
-  @RequireAnyPermission(Permission.StockView, Permission.MenuView)
+  @RequireAnyPermission(Permission.StockManage, Permission.AdminManage)
   options() {
     return this.ingredients.options();
   }
@@ -72,10 +72,14 @@ export class IngredientsController {
     return this.ingredients.restore(id);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.StockManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.ingredients.delete(id);
+  @RequirePermissions(Permission.StockManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.ingredients.delete(id, actor);
   }
 }

@@ -14,6 +14,9 @@ import type {
 } from './dto/printer.dto';
 import type { Printer } from './entities/printer.entity';
 import { PrintersRepository } from './repo/printers.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
+import type { AuthUser } from '../../common/types/auth-user';
 
 /** Standard port of an ESC/POS network printer. */
 const DEFAULT_PORT = 9100;
@@ -24,6 +27,7 @@ export class PrintersService {
     private readonly printers: PrintersRepository,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   list(query: PrinterListQueryDto) {
@@ -145,9 +149,9 @@ export class PrintersService {
     return this.getById(id);
   }
 
-  async delete(id: number): Promise<void> {
+  async delete(id: number, actor?: AuthUser): Promise<void> {
     await this.tx.run(async () => {
-      await this.getById(id);
+      const printer = await this.getById(id);
       const dishes = await this.printers.countDishes(id);
       if (dishes > 0) {
         throw new ConflictException(
@@ -155,6 +159,14 @@ export class PrintersService {
         );
       }
       await this.printers.delete(id);
+      if (actor) {
+        await this.audit.record(actor, {
+          action: AuditAction.RecordDelete,
+          entityType: 'printer',
+          entityId: id,
+          summary: `Удалено навсегда: принтер «${printer.name}»`,
+        });
+      }
     });
     this.realtime.invalidate(['printers']);
   }

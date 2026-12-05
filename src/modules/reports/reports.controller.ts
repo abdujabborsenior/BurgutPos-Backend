@@ -8,7 +8,9 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
+import type { AuthUser } from '../../common/types/auth-user';
 import {
   CancellationsReportQueryDto,
   CategoryDishesQueryDto,
@@ -162,5 +164,17 @@ export class ReportsController {
       disposition: `attachment; filename="${fileName.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       length: buffer.length,
     });
+  }
+}
+
+/** Page «Я» — any signed-in employee, about themselves only. */
+@ApiTags('Me')
+@Controller('me')
+export class MeController {
+  constructor(private readonly reports: ReportsService) {}
+
+  @Get('stats')
+  stats(@Query() query: ReportRangeQueryDto, @CurrentUser() actor: AuthUser) {
+    return this.reports.myStats(query, actor);
   }
 }

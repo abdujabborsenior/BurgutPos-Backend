@@ -7,7 +7,7 @@ import { LoginEventsService } from './login-events.service';
 
 @ApiTags('Team')
 @Controller('login-events')
-@RequirePermissions(Permission.TeamView)
+@RequirePermissions(Permission.AuditView)
 export class LoginEventsController {
   constructor(private readonly events: LoginEventsService) {}
 

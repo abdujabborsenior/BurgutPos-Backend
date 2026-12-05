@@ -43,15 +43,16 @@ export class CategoriesController {
   constructor(private readonly categories: CategoriesService) {}
 
   @Get()
-  @RequirePermissions(Permission.MenuView)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: CategoryListQueryDto) {
     return this.categories.list(query);
   }
 
   @Get('options')
   @RequireAnyPermission(
-    Permission.MenuView,
-    Permission.StockView,
+    Permission.AdminManage,
+    Permission.StockManage,
+    Permission.StockQuantities,
     Permission.ReportsView,
     Permission.PosAccess,
   )
@@ -60,13 +61,13 @@ export class CategoriesController {
   }
 
   @Post()
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreateCategoryDto, @CurrentUser() actor: AuthUser) {
     return this.categories.create(dto, actor);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateCategoryDto,
@@ -76,23 +77,27 @@ export class CategoriesController {
 
   @Post(':id/archive')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   archive(@Param('id', ParseIntPipe) id: number) {
     return this.categories.setActive(id, false);
   }
 
   @Post(':id/restore')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   restore(@Param('id', ParseIntPipe) id: number) {
     return this.categories.setActive(id, true);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.categories.delete(id);
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.categories.delete(id, actor);
   }
 }
 
@@ -102,7 +107,7 @@ export class DishesController {
   constructor(private readonly dishes: DishesService) {}
 
   @Get()
-  @RequirePermissions(Permission.MenuView)
+  @RequirePermissions(Permission.AdminManage)
   list(@Query() query: DishListQueryDto) {
     return this.dishes.list(query);
   }
@@ -110,8 +115,8 @@ export class DishesController {
   /** Active dishes for pickers. Declared before ':id' on purpose. */
   @Get('options')
   @RequireAnyPermission(
-    Permission.MenuView,
-    Permission.StockView,
+    Permission.AdminManage,
+    Permission.StockManage,
     Permission.ReportsView,
   )
   options() {
@@ -126,25 +131,29 @@ export class DishesController {
   }
 
   @Get(':id')
-  @RequireAnyPermission(Permission.MenuView, Permission.StockView)
+  @RequireAnyPermission(Permission.AdminManage, Permission.StockManage)
   getOne(@Param('id', ParseIntPipe) id: number) {
     return this.dishes.getDetail(id);
   }
 
   @Post()
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   create(@Body() dto: CreateDishDto, @CurrentUser() actor: AuthUser) {
     return this.dishes.create(dto, actor);
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.MenuManage)
-  update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateDishDto) {
-    return this.dishes.update(id, dto);
+  @RequirePermissions(Permission.AdminManage)
+  update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateDishDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.dishes.update(id, dto, actor);
   }
 
   @Patch(':id/availability')
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   setAvailability(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SetAvailabilityDto,
@@ -154,28 +163,32 @@ export class DishesController {
 
   @Post(':id/archive')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   archive(@Param('id', ParseIntPipe) id: number) {
     return this.dishes.setActive(id, false);
   }
 
   @Post(':id/restore')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   restore(@Param('id', ParseIntPipe) id: number) {
     return this.dishes.setActive(id, true);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.MenuManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.dishes.delete(id);
+  @RequirePermissions(Permission.AdminManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.dishes.delete(id, actor);
   }
 
   @Post(':id/image')
   @ApiConsumes('multipart/form-data')
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: IMAGE_MAX_BYTES, files: 1 },
@@ -189,7 +202,7 @@ export class DishesController {
   }
 
   @Delete(':id/image')
-  @RequirePermissions(Permission.MenuManage)
+  @RequirePermissions(Permission.AdminManage)
   removeImage(@Param('id', ParseIntPipe) id: number) {
     return this.dishes.removeImage(id);
   }

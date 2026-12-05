@@ -58,8 +58,27 @@ order are added if today has none — rerun catch-up later in the day and only
 what is still missing is added.
 
 Staff password: `123456` — logins: `fayzullo` (administrator), `bobur`,
-`sardor` (cashiers), `mohidil`, `karima`, `oydinoy`, `ozodbek`, `mansur`,
-`shuhrat` (waiters).
+`sardor` (cashiers), `mohidil`, `karima`, `oydinoy`, `ozodbek`, `mansur`
+(waiters), `shuhrat` (senior waiter), `nodira` (manager), `akmal` («Только
+дашборд»), `rustam` («Управление остатками»).
+
+The seed also fills what the role editor's 27 permissions show: roles for
+both stand-alone permissions, «Журнал событий» for the whole history (rebuilt
+from the data — cancellations, discounts, restored orders, shifts, cash,
+stock — plus past type changes, moved tables, unlocks, price changes), and
+today's live actions (a changed order type, a moved table, another waiter, a
+forced table unlock, a restored cancelled order, cash «приход»).
+
+**Removing it.** `npm run demo:clear` lists what would go; `npm run
+demo:clear -- --yes` removes all business data — orders, shifts, menu, stock,
+halls, printers, payment methods, staff, roles, settings, logs, dish pictures
+— and the system starts again like a fresh installation (default roles,
+payment methods and settings; the superadmin from `.env` stays).
+
+**On the server** (compiled code, no ts-node): `npm run build`, then
+`npm run seed:demo:prod` (empty database only), `npm run
+seed:demo:catch-up:prod` (bring it up to today) and `npm run demo:clear:prod
+-- --yes`.
 
 ## Architecture
 
@@ -98,7 +117,7 @@ src/
 | Order | One open order per table. Sent lines are never edited — they are cancelled (fully or partially, with a reason). Discount → service charge → delivery fee. |
 | Payment | Split payments allowed. Change is given only from cash. |
 | Stock | Tracked dishes have "on sale" and "warehouse" quantities; sales take from "on sale". Recipes deduct ingredients. `allowNegativeStock` controls overselling. |
-| Permissions | Roles hold permissions; `*.manage` implies `*.view`; any order action implies POS access. |
+| Permissions | 27 switches, as in the reference POS (`common/constants/permissions.ts`). Any order action implies «Столы». «Управление остатками» and «Только дашборд» stand alone. «Блокировка стола»: the order screen holds a 90 s heartbeat lock; others need «Снять блокировку стола». |
 
 ## Scripts
 
@@ -110,6 +129,8 @@ src/
 | `npm run migration:run` / `migration:revert` | apply / roll back migrations |
 | `npm run seed:demo` | demo data for an empty database |
 | `npm run seed:demo:catch-up` | extend existing demo data up to today |
+| `npm run demo:clear -- --yes` | remove the demo data (back to a fresh installation) |
+| `npm run seed:demo:prod` / `seed:demo:catch-up:prod` / `demo:clear:prod` | the same from `dist` on the server |
 | `npm run lint` / `npm run format` | ESLint / Prettier |
 
 ## Production

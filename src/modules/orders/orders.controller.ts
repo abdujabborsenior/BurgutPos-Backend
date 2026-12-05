@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -22,9 +23,11 @@ import {
   AddItemsDto,
   CancelItemDto,
   CancelOrderDto,
+  ChangeOrderTypeDto,
   ChangeWaiterDto,
   CreateOrderDto,
   DiscountDto,
+  LockOrderDto,
   MergeOrderDto,
   MoveOrderDto,
   OrderListQueryDto,
@@ -63,10 +66,14 @@ export class OrdersController {
     return this.orders.list(query, actor);
   }
 
+  /** A colleague's order needs «Управление чужими столами», «Просмотр заказа» or the reports. */
   @Get(':id')
-  @RequirePermissions(Permission.PosAccess)
-  getOne(@Param('id', ParseIntPipe) id: number) {
-    return this.orders.getDetail(id);
+  @RequireAnyPermission(Permission.PosAccess, Permission.ReportsView)
+  getOne(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.getForViewer(id, actor);
   }
 
   @Post()
@@ -77,7 +84,7 @@ export class OrdersController {
 
   @Post(':id/items')
   @HttpCode(HttpStatus.OK)
-  @RequirePermissions(Permission.OrdersCreate)
+  @RequirePermissions(Permission.OrdersEdit)
   addItems(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: AddItemsDto,
@@ -99,7 +106,7 @@ export class OrdersController {
   }
 
   @Patch(':id')
-  @RequirePermissions(Permission.OrdersCreate)
+  @RequirePermissions(Permission.OrdersEdit)
   update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateOrderDto,
@@ -108,9 +115,10 @@ export class OrdersController {
     return this.orders.update(id, dto, actor);
   }
 
+  /** Handing the order to another waiter — «Управление чужими столами». */
   @Post(':id/waiter')
   @HttpCode(HttpStatus.OK)
-  @RequirePermissions(Permission.OrdersTransfer)
+  @RequirePermissions(Permission.OrdersManageAll)
   changeWaiter(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: ChangeWaiterDto,
@@ -154,7 +162,7 @@ export class OrdersController {
 
   @Post(':id/precheck')
   @HttpCode(HttpStatus.OK)
-  @RequirePermissions(Permission.PosAccess)
+  @RequirePermissions(Permission.OrdersPrint)
   precheck(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() actor: AuthUser,
@@ -168,7 +176,7 @@ export class OrdersController {
    */
   @Post(':id/receipt-print')
   @HttpCode(HttpStatus.OK)
-  @RequireAnyPermission(Permission.PosAccess, Permission.ReportsView)
+  @RequirePermissions(Permission.OrdersPrint)
   receiptPrint(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() actor: AuthUser,
@@ -198,7 +206,7 @@ export class OrdersController {
     return this.orders.cancel(id, dto, actor);
   }
 
-  /** Returns a paid order to work: payments are reversed in the open shift. */
+  /** «Восстановить заказ»: a paid (payments reversed) or a cancelled order. */
   @Post(':id/reopen')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(Permission.OrdersReopen)
@@ -208,5 +216,41 @@ export class OrdersController {
     @CurrentUser() actor: AuthUser,
   ) {
     return this.orders.reopen(id, dto, actor);
+  }
+
+  @Post(':id/type')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(Permission.OrdersChangeType)
+  changeType(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ChangeOrderTypeDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.changeType(id, dto, actor);
+  }
+
+  /**
+   * «Блокировка стола»: the order screen takes it and renews it every 30 s;
+   * `force` takes over a colleague's lock («Снять блокировку стола»).
+   */
+  @Post(':id/lock')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(Permission.PosAccess)
+  lock(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: LockOrderDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.lock(id, dto, actor);
+  }
+
+  @Delete(':id/lock')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(Permission.PosAccess)
+  unlock(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.unlock(id, actor);
   }
 }

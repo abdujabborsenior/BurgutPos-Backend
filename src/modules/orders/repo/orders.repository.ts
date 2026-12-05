@@ -71,6 +71,8 @@ export class OrdersRepository extends BaseRepository<Order> {
       .addSelect(['cnb.id', 'cnb.fullName'])
       .leftJoin('o.reopenedBy', 'rb')
       .addSelect(['rb.id', 'rb.fullName'])
+      .leftJoin('o.lockedBy', 'lb')
+      .addSelect(['lb.id', 'lb.fullName'])
       .where('o.id = :id', { id })
       .getOne();
   }
@@ -91,6 +93,8 @@ export class OrdersRepository extends BaseRepository<Order> {
       .createQueryBuilder('o')
       .leftJoin('o.waiter', 'w')
       .addSelect(['w.id', 'w.fullName'])
+      .leftJoin('o.lockedBy', 'lb')
+      .addSelect(['lb.id', 'lb.fullName'])
       .where('o.status = :status', { status: OrderStatus.Open })
       .andWhere('o.tableId IS NOT NULL')
       .getMany();
@@ -141,7 +145,9 @@ export class OrdersRepository extends BaseRepository<Order> {
       .leftJoin('o.createdBy', 'cb')
       .addSelect(['cb.id', 'cb.fullName'])
       .leftJoin('o.closedBy', 'clb')
-      .addSelect(['clb.id', 'clb.fullName']);
+      .addSelect(['clb.id', 'clb.fullName'])
+      .leftJoin('o.lockedBy', 'lb')
+      .addSelect(['lb.id', 'lb.fullName']);
 
     if (filter.status)
       qb.andWhere('o.status = :status', { status: filter.status });

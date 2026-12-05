@@ -40,6 +40,8 @@ import {
   type Scope,
   shiftScope,
 } from './repo/reports.repository';
+import { Permission } from '../../common/constants/permissions';
+import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 
 /** Which shift a shift-scoped report covers. */
 type ShiftHeader = NonNullable<
@@ -233,6 +235,45 @@ export class ReportsService {
         averageCheck: avg(revenue, ordersCount),
         pendingCount: items.reduce((sum, item) => sum + item.pendingCount, 0),
         pending: sumBy(items, (item) => item.pending),
+      },
+    };
+  }
+
+  /**
+   * Page «Я»: the signed-in employee's own sales as a waiter for the period,
+   * and their earnings (the waiter's share) when the role shows them.
+   */
+  async myStats(query: ReportRangeQueryDto, actor: AuthUser) {
+    const { scope, period } = await this.resolveScope({
+      from: query.from,
+      to: query.to,
+    });
+    const rates = await this.rates();
+    const rows = await this.repo.employees(scope, rates.waiter);
+    const row = rows.find((item) => item.userId === actor.id);
+    const canSeeEarnings = hasPermission(actor, Permission.WaiterEarnings);
+    const paid = row ?? {
+      ordersCount: 0,
+      revenue: 0,
+      net: 0,
+      base: 0,
+      service: 0,
+      share: 0,
+    };
+    const pending = row?.pending ?? paid;
+    return {
+      ...period,
+      percent: rates.waiter,
+      canSeeEarnings,
+      ordersCount: paid.ordersCount,
+      revenue: paid.revenue,
+      averageCheck: avg(paid.revenue, paid.ordersCount),
+      base: paid.base,
+      earnings: canSeeEarnings ? paid.share : null,
+      pending: {
+        ordersCount: pending.ordersCount,
+        revenue: pending.revenue,
+        earnings: canSeeEarnings ? pending.share : null,
       },
     };
   }

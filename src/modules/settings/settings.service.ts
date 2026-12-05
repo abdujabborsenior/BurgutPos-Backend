@@ -11,8 +11,27 @@ import { RealtimeService } from '../realtime/realtime.service';
 import type { UpdateSettingsDto } from './dto/settings.dto';
 import type { AppSettings } from './entities/app-settings.entity';
 import { SettingsRepository } from './repo/settings.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 
 export type SettingsView = Omit<AppSettings, 'id' | 'updatedById'>;
+
+/** How the log names a changed setting. */
+const SETTING_LABELS: Partial<Record<keyof UpdateSettingsDto, string>> = {
+  restaurantName: 'название заведения',
+  address: 'адрес',
+  phone: 'телефон',
+  receiptHeader: 'шапка чека',
+  receiptFooter: 'подвал чека',
+  serviceChargePercent: 'процент обслуживания',
+  serviceChargeOrderTypes: 'типы заказов с обслуживанием',
+  waiterCommissionPercent: 'процент официанта',
+  allowNegativeStock: 'продажа в минус',
+  autoPrintKitchenTicket: 'автопечать на кухню',
+  autoPrintReceipt: 'автопечать чека',
+  orderCheck: 'шаблон «Чек стола»',
+  dishCheck: 'шаблон «Чек блюда»',
+};
 
 @Injectable()
 export class SettingsService {
@@ -20,6 +39,7 @@ export class SettingsService {
     private readonly settings: SettingsRepository,
     private readonly images: ImageStorageService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   /** The lines each printed document can show, for the editor. */
@@ -60,7 +80,7 @@ export class SettingsService {
   }
 
   async update(dto: UpdateSettingsDto, actor: AuthUser): Promise<SettingsView> {
-    await this.get();
+    const before = await this.get();
     const patch: Partial<AppSettings> = { updatedById: actor.id };
     for (const [key, value] of Object.entries(dto) as [
       keyof UpdateSettingsDto,
@@ -74,6 +94,20 @@ export class SettingsService {
       (patch as Record<string, unknown>)[key] = value === '' ? null : value;
     }
     await this.settings.update(patch);
+    const changed = (Object.keys(dto) as (keyof UpdateSettingsDto)[]).filter(
+      (key) =>
+        dto[key] !== undefined &&
+        JSON.stringify(patch[key]) !== JSON.stringify(before[key]),
+    );
+    if (changed.length) {
+      await this.audit.record(actor, {
+        action: AuditAction.SettingsUpdate,
+        entityType: 'settings',
+        summary: `Изменены настройки: ${changed
+          .map((key) => SETTING_LABELS[key] ?? key)
+          .join(', ')}`,
+      });
+    }
     this.realtime.invalidate(['settings']);
     return this.view();
   }

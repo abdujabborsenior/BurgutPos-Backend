@@ -20,6 +20,8 @@ import {
   IngredientsRepository,
   type IngredientWithUsage,
 } from './repo/ingredients.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class IngredientsService {
@@ -28,6 +30,7 @@ export class IngredientsService {
     private readonly stock: StockService,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   async list(query: IngredientListQueryDto) {
@@ -145,8 +148,8 @@ export class IngredientsService {
     this.realtime.invalidate(['stock', 'menu']);
   }
 
-  async delete(id: number): Promise<void> {
-    await this.getById(id);
+  async delete(id: number, actor?: AuthUser): Promise<void> {
+    const ingredient = await this.getById(id);
     const usage = await this.ingredients.usage(id);
     if (usage.movements > 0 || usage.receipts > 0) {
       throw new ConflictException(
@@ -160,6 +163,14 @@ export class IngredientsService {
         throw new ConflictException('Ингредиент используется в техкартах блюд');
       }
       throw error;
+    }
+    if (actor) {
+      await this.audit.record(actor, {
+        action: AuditAction.RecordDelete,
+        entityType: 'ingredient',
+        entityId: id,
+        summary: `Удалено навсегда: ингредиент «${ingredient.name}»`,
+      });
     }
     this.realtime.invalidate(['stock', 'menu']);
   }

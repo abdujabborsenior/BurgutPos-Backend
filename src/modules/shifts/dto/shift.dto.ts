@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsEnum,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
@@ -71,6 +72,27 @@ export class ShiftListQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsEnum(ShiftStatus)
   status?: ShiftStatus;
+
+  @IsOptional()
+  @Matches(DATE_OR_DATE_TIME, { message: DATE_OR_DATE_TIME_MESSAGE })
+  from?: string;
+
+  @IsOptional()
+  @Matches(DATE_OR_DATE_TIME, { message: DATE_OR_DATE_TIME_MESSAGE })
+  to?: string;
+}
+
+/** «Финансы» — кассовые операции за период (приход / расход). */
+export class CashOperationListQueryDto extends PaginationQueryDto {
+  @IsOptional()
+  @IsEnum(CashOperationType)
+  type?: CashOperationType;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  userId?: number;
 
   @IsOptional()
   @Matches(DATE_OR_DATE_TIME, { message: DATE_OR_DATE_TIME_MESSAGE })

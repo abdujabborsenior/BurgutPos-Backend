@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
 import { CashOperationsRepository } from './repo/cash-operations.repository';
 import { ShiftsRepository } from './repo/shifts.repository';
-import { ShiftsController } from './shifts.controller';
+import { FinanceController, ShiftsController } from './shifts.controller';
 import { ShiftsService } from './shifts.service';
 
 @Module({
-  controllers: [ShiftsController],
+  controllers: [ShiftsController, FinanceController],
   providers: [ShiftsService, ShiftsRepository, CashOperationsRepository],
   exports: [ShiftsService],
 })

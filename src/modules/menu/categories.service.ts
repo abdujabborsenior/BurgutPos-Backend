@@ -17,6 +17,8 @@ import {
   CategoriesRepository,
   type CategoryWithCounts,
 } from './repo/categories.repository';
+import { AuditAction } from '../audit/audit.actions';
+import { AuditService } from '../audit/audit.service';
 
 @Injectable()
 export class CategoriesService {
@@ -24,6 +26,7 @@ export class CategoriesService {
     private readonly categories: CategoriesRepository,
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
+    private readonly audit: AuditService,
   ) {}
 
   async list(query: CategoryListQueryDto) {
@@ -107,9 +110,9 @@ export class CategoriesService {
     this.realtime.invalidate(['menu', 'stock']);
   }
 
-  async delete(id: number): Promise<void> {
+  async delete(id: number, actor?: AuthUser): Promise<void> {
     await this.tx.run(async () => {
-      await this.getById(id);
+      const category = await this.getById(id);
       const dishes = await this.categories.countDishes(id);
       if (dishes > 0) {
         throw new ConflictException(
@@ -117,6 +120,14 @@ export class CategoriesService {
         );
       }
       await this.categories.delete(id);
+      if (actor) {
+        await this.audit.record(actor, {
+          action: AuditAction.RecordDelete,
+          entityType: 'category',
+          entityId: id,
+          summary: `Удалено навсегда: категория «${category.name}»`,
+        });
+      }
     });
     this.realtime.invalidate(['menu']);
   }

@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import {
   RequireAnyPermission,
   RequirePermissions,
@@ -23,6 +24,7 @@ import {
   UpdatePaymentMethodDto,
 } from './dto/payment-method.dto';
 import { PaymentMethodsService } from './payment-methods.service';
+import type { AuthUser } from '../../common/types/auth-user';
 
 @ApiTags('Payment methods')
 @Controller('payment-methods')
@@ -41,7 +43,9 @@ export class PaymentMethodsController {
     Permission.SettingsManage,
     Permission.ReportsView,
     Permission.DashboardView,
-    Permission.ShiftsView,
+    Permission.DashboardOnly,
+    Permission.ShiftsManage,
+    Permission.FinanceManage,
   )
   options() {
     return this.methods.options();
@@ -62,10 +66,14 @@ export class PaymentMethodsController {
     return this.methods.update(id, dto);
   }
 
+  /** «Удалить навсегда» — «Управление» (расширенное управление). */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @RequirePermissions(Permission.SettingsManage)
-  remove(@Param('id', ParseIntPipe) id: number) {
-    return this.methods.delete(id);
+  @RequirePermissions(Permission.SettingsManage, Permission.ManagementAccess)
+  remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.methods.delete(id, actor);
   }
 }
