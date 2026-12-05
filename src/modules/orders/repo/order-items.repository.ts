@@ -47,12 +47,20 @@ export class OrderItemsRepository extends BaseRepository<OrderItem> {
     });
   }
 
-  async sumActive(orderId: number): Promise<number> {
-    const [row] = await this.query<{ sum: string }>(
-      `SELECT COALESCE(SUM(total), 0) AS sum FROM order_items WHERE order_id = $1 AND status = 'ACTIVE'`,
+  /** Active lines: the whole subtotal and the part the service charge applies to. */
+  async sumActive(
+    orderId: number,
+  ): Promise<{ subtotal: number; serviceable: number }> {
+    const [row] = await this.query<{ sum: string; serviceable: string }>(
+      `SELECT COALESCE(SUM(total), 0) AS sum,
+              COALESCE(SUM(total) FILTER (WHERE NOT takeaway), 0) AS serviceable
+         FROM order_items WHERE order_id = $1 AND status = 'ACTIVE'`,
       [orderId],
     );
-    return Number(row?.sum ?? 0);
+    return {
+      subtotal: Number(row?.sum ?? 0),
+      serviceable: Number(row?.serviceable ?? 0),
+    };
   }
 
   async countActive(orderId: number): Promise<number> {

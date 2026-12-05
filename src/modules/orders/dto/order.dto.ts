@@ -58,6 +58,11 @@ export class OrderLineDto {
   @IsString()
   @MaxLength(255, { message: 'Комментарий к блюду — не более 255 символов' })
   comment?: string;
+
+  /** «С собой»: no service charge on this line, the kitchen packs it. */
+  @IsOptional()
+  @IsBoolean()
+  takeaway?: boolean;
 }
 
 class OrderLinesDto {
@@ -249,6 +254,37 @@ export class ChangeOrderTypeDto {
 
 /** «Блокировка стола»: `force` takes over someone else's lock («Снять блокировку»). */
 export class LockOrderDto {
+  @IsOptional()
+  @IsBoolean()
+  force?: boolean;
+}
+
+/**
+ * «Стол занят — оформляется заказ»: what is in the unsent order, so the board
+ * can show it. `force` takes the table over from a colleague («Снять
+ * блокировку стола»).
+ */
+export class HoldTableDto {
+  @Type(() => Number)
+  @IsInt({ message: 'Некорректное количество позиций' })
+  @Min(0, { message: 'Некорректное количество позиций' })
+  @Max(10_000, { message: 'Слишком много позиций' })
+  itemsCount: number;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Некорректная сумма' })
+  @Min(0, { message: 'Некорректная сумма' })
+  @Max(1_000_000_000_000, { message: 'Слишком большая сумма' })
+  subtotal: number;
+
+  /** Lines without «С собой» — the service charge is counted on them only. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Некорректная сумма' })
+  @Min(0, { message: 'Некорректная сумма' })
+  @Max(1_000_000_000_000, { message: 'Слишком большая сумма' })
+  serviceableSubtotal?: number;
+
   @IsOptional()
   @IsBoolean()
   force?: boolean;

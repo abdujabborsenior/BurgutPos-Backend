@@ -40,6 +40,13 @@ export const mulQty = (a: Numeric, b: Numeric): number =>
 export const percentOf = (base: Numeric, percent: Numeric): number =>
   money(new Decimal(base).times(percent).div(100));
 
+/** `value × part / whole`, rounded to money precision (a proportional share). */
+export const shareOf = (
+  value: Numeric,
+  part: Numeric,
+  whole: Numeric,
+): number => money(new Decimal(value).times(part).div(whole));
+
 export const isWhole = (value: Numeric): boolean =>
   new Decimal(value).isInteger();
 

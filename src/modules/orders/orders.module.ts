@@ -14,6 +14,8 @@ import { OrderItemsRepository } from './repo/order-items.repository';
 import { OrderPrintsRepository } from './repo/order-prints.repository';
 import { OrdersRepository } from './repo/orders.repository';
 import { PaymentsRepository } from './repo/payments.repository';
+import { TableDraftsRepository } from './repo/table-drafts.repository';
+import { TableDraftsService } from './table-drafts.service';
 
 @Module({
   imports: [
@@ -34,6 +36,8 @@ import { PaymentsRepository } from './repo/payments.repository';
     PaymentsRepository,
     OrderCountersRepository,
     OrderPrintsRepository,
+    TableDraftsService,
+    TableDraftsRepository,
   ],
   exports: [OrdersService],
 })

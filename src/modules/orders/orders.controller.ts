@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
@@ -27,6 +28,7 @@ import {
   ChangeWaiterDto,
   CreateOrderDto,
   DiscountDto,
+  HoldTableDto,
   LockOrderDto,
   MergeOrderDto,
   MoveOrderDto,
@@ -36,11 +38,15 @@ import {
   UpdateOrderDto,
 } from './dto/order.dto';
 import { OrdersService } from './orders.service';
+import { TableDraftsService } from './table-drafts.service';
 
 @ApiTags('POS')
 @Controller('pos')
 export class PosController {
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly tableDrafts: TableDraftsService,
+  ) {}
 
   @Get('board')
   @RequirePermissions(Permission.PosAccess)
@@ -52,6 +58,31 @@ export class PosController {
   @RequirePermissions(Permission.PosAccess)
   counters() {
     return this.orders.counters();
+  }
+
+  /**
+   * «Стол занят — оформляется заказ»: the new-order screen sends this every
+   * 30 s while it holds unsent lines for the table. `force` takes the table
+   * over from a colleague («Снять блокировку стола»).
+   */
+  @Put('tables/:id/draft')
+  @RequirePermissions(Permission.OrdersCreate)
+  holdTable(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: HoldTableDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.tableDrafts.hold(id, dto, actor);
+  }
+
+  @Delete('tables/:id/draft')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RequirePermissions(Permission.PosAccess)
+  releaseTable(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.tableDrafts.release(id, actor);
   }
 }
 

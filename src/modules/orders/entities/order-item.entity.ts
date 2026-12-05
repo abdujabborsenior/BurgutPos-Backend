@@ -78,6 +78,13 @@ export class OrderItem {
   @Column({ type: 'varchar', length: 255, nullable: true })
   comment: string | null;
 
+  /**
+   * Added in «С собой» mode: the guest takes it away, so no service charge
+   * is counted on it and the kitchen packs it.
+   */
+  @Column({ type: 'boolean', default: false })
+  takeaway: boolean;
+
   @Column({
     type: 'enum',
     enum: OrderItemStatus,

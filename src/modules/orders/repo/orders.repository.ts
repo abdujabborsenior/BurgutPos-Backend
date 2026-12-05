@@ -87,6 +87,16 @@ export class OrdersRepository extends BaseRepository<Order> {
     return Boolean(row?.found);
   }
 
+  async findOpenAtTable(
+    tableId: number,
+  ): Promise<{ id: number; number: number } | null> {
+    const [row] = await this.query<{ id: number; number: number }>(
+      `SELECT id, number FROM orders WHERE table_id = $1 AND status = 'OPEN' LIMIT 1`,
+      [tableId],
+    );
+    return row ?? null;
+  }
+
   /** Open orders that sit on tables, for the hall board. */
   findOpenTableOrders(): Promise<Order[]> {
     return this.repo

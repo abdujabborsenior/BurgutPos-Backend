@@ -73,12 +73,13 @@ import type { OrderItem } from './entities/order-item.entity';
 import type { OrderPrint } from './entities/order-print.entity';
 import type { Order } from './entities/order.entity';
 import type { Payment } from './entities/payment.entity';
-import { calculateOrderTotals } from './order-calculator';
+import { calculateOrderTotals, serviceChargePercent } from './order-calculator';
 import { OrderCountersRepository } from './repo/order-counters.repository';
 import { OrderItemsRepository } from './repo/order-items.repository';
 import { OrderPrintsRepository } from './repo/order-prints.repository';
 import { OrdersRepository } from './repo/orders.repository';
 import { PaymentsRepository } from './repo/payments.repository';
+import { TableDraftsService } from './table-drafts.service';
 
 const userRef = (user: { id: number; fullName: string } | null | undefined) =>
   user ? { id: user.id, fullName: user.fullName } : null;
@@ -115,6 +116,7 @@ export class OrdersService {
     private readonly tx: TransactionService,
     private readonly realtime: RealtimeService,
     private readonly audit: AuditService,
+    private readonly tableDrafts: TableDraftsService,
     config: ConfigService,
   ) {
     this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
@@ -123,9 +125,10 @@ export class OrdersService {
   // ───────────────────────────── Board & lists ─────────────────────────────
 
   async board() {
-    const [halls, openOrders] = await Promise.all([
+    const [halls, openOrders, drafts] = await Promise.all([
       this.halls.activeHallsWithTables(),
       this.orders.findOpenTableOrders(),
+      this.tableDrafts.forBoard(),
     ]);
     const counts = await this.orders.itemCounts(
       openOrders.map((order) => order.id),
@@ -134,6 +137,8 @@ export class OrdersService {
     return halls.map((hall) => ({
       id: hall.id,
       name: hall.name,
+      /** The hall's own service charge (null — the general setting applies). */
+      servicePercent: hall.servicePercent,
       tables: (hall.tables ?? []).map((table) => {
         const order = byTable.get(table.id);
         return {
@@ -154,13 +159,24 @@ export class OrdersService {
                 lock: this.lockView(order),
               }
             : null,
+          // «Стол занят — оформляется заказ»: someone is putting a new order
+          // together here and has not sent it yet.
+          draft: order ? null : (drafts.get(table.id) ?? null),
         };
       }),
     }));
   }
 
-  counters() {
-    return this.orders.countOpenByType();
+  /** Open orders per channel; a table being ordered for counts as taken too. */
+  async counters() {
+    const [counts, drafts] = await Promise.all([
+      this.orders.countOpenByType(),
+      this.tableDrafts.forBoard(),
+    ]);
+    return {
+      ...counts,
+      [OrderType.Table]: counts[OrderType.Table] + drafts.size,
+    };
   }
 
   async list(query: OrderListQueryDto, actor: AuthUser) {
@@ -246,15 +262,10 @@ export class OrdersService {
         dto.type === OrderType.Table
           ? await this.halls.getTableForOrder(dto.tableId as number)
           : null;
+      if (table) await this.tableDrafts.assertFree(table.id, actor);
       const waiterId = await this.resolveWaiter(dto.waiterId, actor);
       const settings = await this.settings.get();
-      // The hall is the more specific rule: its own percent (0 included)
-      // overrides the general setting for orders at its tables.
-      const servicePercent =
-        table?.hall.servicePercent ??
-        (settings.serviceChargeOrderTypes.includes(dto.type)
-          ? settings.serviceChargePercent
-          : 0);
+      const servicePercent = serviceChargePercent(dto.type, table, settings);
       const businessDate = dateInTimeZone(new Date(), this.timeZone);
       const number = await this.orderNumbers.next(businessDate);
 
@@ -283,6 +294,7 @@ export class OrdersService {
       });
       const order = await this.lockOpenOrder(id);
       const added = await this.appendItems(order, dto.items, actor);
+      if (table) await this.tableDrafts.clear(table.id);
       this.notify();
       return { orderId: id, addedItemIds: added };
     });
@@ -460,8 +472,10 @@ export class OrdersService {
         throw new BadRequestException('Заказ уже находится за этим столом');
       }
       const table = await this.halls.getTableForOrder(dto.tableId);
+      await this.tableDrafts.assertFree(table.id, actor);
       const from = await this.describe(order);
       await this.orders.update(orderId, { tableId: table.id });
+      await this.tableDrafts.clear(table.id);
       await this.audit.record(actor, {
         action: AuditAction.OrderMove,
         entityType: 'order',
@@ -777,11 +791,12 @@ export class OrdersService {
       }
       this.assertCanModify(order, actor);
       const shift = await this.shifts.requireOpenShift();
-      if (
-        order.tableId !== null &&
-        (await this.orders.hasOpenOrderAtTable(order.tableId, order.id))
-      ) {
-        throw tableBusy;
+      if (order.tableId !== null) {
+        await this.tableDrafts.assertFree(order.tableId, actor);
+        if (await this.orders.hasOpenOrderAtTable(order.tableId, order.id)) {
+          throw tableBusy;
+        }
+        await this.tableDrafts.clear(order.tableId);
       }
 
       const wasPaid = order.status === OrderStatus.Paid;
@@ -882,6 +897,7 @@ export class OrdersService {
         dto.type === OrderType.Table
           ? await this.halls.getTableForOrder(dto.tableId as number)
           : null;
+      if (table) await this.tableDrafts.assertFree(table.id, actor);
       const isDelivery = dto.type === OrderType.Delivery;
       const phone = dto.customerPhone ?? order.customerPhone;
       const address = dto.deliveryAddress ?? order.deliveryAddress;
@@ -891,11 +907,7 @@ export class OrdersService {
         throw new BadRequestException('Укажите адрес доставки');
 
       const settings = await this.settings.get();
-      const servicePercent =
-        table?.hall.servicePercent ??
-        (settings.serviceChargeOrderTypes.includes(dto.type)
-          ? settings.serviceChargePercent
-          : 0);
+      const servicePercent = serviceChargePercent(dto.type, table, settings);
       const before = await this.describe(order);
       const fromType = order.type;
       const patch: Partial<Order> = {
@@ -918,6 +930,7 @@ export class OrdersService {
         throw error;
       }
       Object.assign(order, patch);
+      if (table) await this.tableDrafts.clear(table.id);
       await this.recalculate(order, { resetPrecheck: true });
       await this.audit.record(actor, {
         action: AuditAction.OrderType,
@@ -1005,7 +1018,12 @@ export class OrdersService {
           `«${dish.name}» продаётся поштучно — укажите целое количество`,
         );
       }
-      return { dish, quantity, comment: line.comment ?? null };
+      return {
+        dish,
+        quantity,
+        comment: line.comment ?? null,
+        takeaway: line.takeaway ?? false,
+      };
     });
 
     await this.stock.consumeForSale(
@@ -1017,7 +1035,7 @@ export class OrdersService {
     );
     const costs = await this.dishes.unitCosts(dishes.values());
     const ids = await this.items.insertMany(
-      prepared.map(({ dish, quantity, comment }) => ({
+      prepared.map(({ dish, quantity, comment, takeaway }) => ({
         orderId: order.id,
         dishId: dish.id,
         name: dish.name,
@@ -1031,6 +1049,7 @@ export class OrdersService {
         quantity,
         total: mulMoney(dish.price, quantity),
         comment,
+        takeaway,
         status: OrderItemStatus.Active,
         createdById: actor.id,
       })),
@@ -1043,9 +1062,10 @@ export class OrdersService {
     order: Order,
     options: { resetPrecheck?: boolean } = {},
   ) {
-    const subtotal = await this.items.sumActive(order.id);
+    const { subtotal, serviceable } = await this.items.sumActive(order.id);
     const totals = calculateOrderTotals({
       subtotal,
+      serviceableSubtotal: serviceable,
       discountType: order.discountType,
       discountValue: order.discountValue,
       servicePercent: order.servicePercent,
@@ -1170,6 +1190,7 @@ export class OrdersService {
       price: item.price,
       costPrice: item.costPrice,
       comment: item.comment,
+      takeaway: item.takeaway,
       createdById: item.createdById,
     };
   }
@@ -1257,6 +1278,7 @@ export class OrdersService {
         quantity: item.quantity,
         total: item.total,
         comment: item.comment,
+        takeaway: item.takeaway,
         status: item.status,
         createdAt: item.createdAt,
         createdBy: userRef(item.createdBy),
