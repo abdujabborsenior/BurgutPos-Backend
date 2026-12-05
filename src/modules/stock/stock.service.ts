@@ -82,6 +82,27 @@ const other = (location: StockLocation): StockLocation =>
     ? StockLocation.Warehouse
     : StockLocation.Sale;
 
+/** A line of «Расход компании» товаром as the caller asks for it. */
+export interface ExpenseGoodsLine {
+  itemType: StockItemType;
+  itemId: number;
+  /** Dishes only: taken from sale (default) or from the warehouse. */
+  location?: StockLocation | null;
+  quantity: number;
+}
+
+/** What was actually taken, priced at cost. */
+export interface TakenGoods {
+  itemType: StockItemType;
+  itemId: number;
+  location: StockLocation | null;
+  name: string;
+  unit: string;
+  quantity: number;
+  unitCost: number;
+  total: number;
+}
+
 const balanceAt = (row: DishStockRow, location: StockLocation): number =>
   location === StockLocation.Sale ? row.saleQty : row.warehouseQty;
 
@@ -636,6 +657,177 @@ export class StockService {
     if (rows.length) this.realtime.invalidate(['stock']);
   }
 
+  /**
+   * «Расход компании» товаром: takes the goods out of the stock (inside the
+   * caller's transaction) and prices them at cost. Rows are locked in a
+   * fixed order (dishes, then ingredients, by id) so two expenses cannot
+   * deadlock; more than the stock holds is refused, like a write-off.
+   */
+  async takeForExpense(
+    lines: ExpenseGoodsLine[],
+    context: { userId: number; comment: string },
+  ): Promise<TakenGoods[]> {
+    const merged = new Map<string, ExpenseGoodsLine>();
+    for (const line of lines) {
+      const key = `${line.itemType}:${line.itemId}:${line.location ?? ''}`;
+      const seen = merged.get(key);
+      merged.set(key, {
+        ...line,
+        quantity: seen
+          ? addQty(seen.quantity, line.quantity)
+          : qty(line.quantity),
+      });
+    }
+    const ordered = [...merged.values()].sort((a, b) =>
+      a.itemType === b.itemType
+        ? a.itemId - b.itemId
+        : a.itemType === StockItemType.Dish
+          ? -1
+          : 1,
+    );
+    const taken: TakenGoods[] = [];
+    const rows: NewMovement[] = [];
+    for (const line of ordered) {
+      const quantity = qty(line.quantity);
+      if (line.itemType === StockItemType.Dish) {
+        const location = line.location ?? StockLocation.Sale;
+        const dish = await this.lockDish(line.itemId);
+        this.assertDishActive(dish);
+        if (!dish.trackStock) {
+          throw new ConflictException(
+            `«${dish.name}» без учёта остатка — взять его со склада нельзя`,
+          );
+        }
+        this.assertDishQuantity(dish, quantity);
+        const available = balanceAt(dish, location);
+        if (compare(available, quantity) < 0) {
+          throw new ConflictException(
+            `Недостаточно «${dish.name}»: ${LOCATION_LABELS[location]} ${formatQuantity(Math.max(available, 0))} ${DISH_UNIT_LABELS[dish.unit]}`,
+          );
+        }
+        const row = await this.levels.changeDishQty(
+          dish.id,
+          location === StockLocation.Sale ? -quantity : 0,
+          location === StockLocation.Warehouse ? -quantity : 0,
+        );
+        rows.push(
+          this.dishMovement(
+            dish.id,
+            StockMovementType.Expense,
+            location,
+            -quantity,
+            balanceAt(row, location),
+            { id: context.userId },
+            context.comment,
+          ),
+        );
+        taken.push({
+          itemType: StockItemType.Dish,
+          itemId: dish.id,
+          location,
+          name: dish.name,
+          unit: dish.unit,
+          quantity,
+          unitCost: dish.costPrice,
+          total: mulMoney(dish.costPrice, quantity),
+        });
+      } else {
+        const ingredient = await this.lockIngredient(line.itemId);
+        this.assertIngredientActive(ingredient);
+        if (quantity <= 0) {
+          throw new BadRequestException('Количество должно быть больше нуля');
+        }
+        if (compare(ingredient.quantity, quantity) < 0) {
+          throw new ConflictException(
+            `Недостаточно «${ingredient.name}» на складе: ${formatQuantity(Math.max(ingredient.quantity, 0))} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
+          );
+        }
+        const row = await this.levels.changeIngredientQty(
+          ingredient.id,
+          -quantity,
+        );
+        rows.push(
+          this.ingredientMovement(
+            ingredient.id,
+            StockMovementType.Expense,
+            -quantity,
+            row?.quantity ?? 0,
+            context.userId,
+            context.comment,
+          ),
+        );
+        taken.push({
+          itemType: StockItemType.Ingredient,
+          itemId: ingredient.id,
+          location: null,
+          name: ingredient.name,
+          unit: ingredient.unit,
+          quantity,
+          unitCost: ingredient.costPrice,
+          total: mulMoney(ingredient.costPrice, quantity),
+        });
+      }
+    }
+    await this.movements.insert(rows);
+    this.realtime.invalidate(['stock', 'menu']);
+    return taken;
+  }
+
+  /** The expense was cancelled: the goods go back where they were taken from. */
+  async returnForExpense(
+    lines: Pick<TakenGoods, 'itemType' | 'itemId' | 'location' | 'quantity'>[],
+    context: { userId: number; comment: string },
+  ): Promise<void> {
+    const ordered = [...lines].sort((a, b) =>
+      a.itemType === b.itemType
+        ? a.itemId - b.itemId
+        : a.itemType === StockItemType.Dish
+          ? -1
+          : 1,
+    );
+    const rows: NewMovement[] = [];
+    for (const line of ordered) {
+      if (line.itemType === StockItemType.Dish) {
+        const location = line.location ?? StockLocation.Sale;
+        await this.lockDish(line.itemId);
+        const row = await this.levels.changeDishQty(
+          line.itemId,
+          location === StockLocation.Sale ? line.quantity : 0,
+          location === StockLocation.Warehouse ? line.quantity : 0,
+        );
+        rows.push(
+          this.dishMovement(
+            line.itemId,
+            StockMovementType.ExpenseReturn,
+            location,
+            line.quantity,
+            balanceAt(row, location),
+            { id: context.userId },
+            context.comment,
+          ),
+        );
+      } else {
+        await this.lockIngredient(line.itemId);
+        const row = await this.levels.changeIngredientQty(
+          line.itemId,
+          line.quantity,
+        );
+        rows.push(
+          this.ingredientMovement(
+            line.itemId,
+            StockMovementType.ExpenseReturn,
+            line.quantity,
+            row?.quantity ?? 0,
+            context.userId,
+            context.comment,
+          ),
+        );
+      }
+    }
+    await this.movements.insert(rows);
+    this.realtime.invalidate(['stock', 'menu']);
+  }
+
   /** Returns stock of cancelled lines (inverse of consumeForSale). */
   async returnFromSale(lines: SaleLine[], context: SaleContext): Promise<void> {
     const byDish = this.aggregate(lines);
@@ -878,7 +1070,7 @@ export class StockService {
     location: StockLocation,
     quantity: number,
     balanceAfter: number,
-    actor: AuthUser,
+    actor: Pick<AuthUser, 'id'>,
     comment: string | null,
   ): NewMovement {
     return {

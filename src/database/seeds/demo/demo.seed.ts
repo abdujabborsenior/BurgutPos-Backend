@@ -65,12 +65,18 @@ import {
   addHistoryEvents,
   addTodayActions,
   MANAGER_PERMISSIONS,
+  rebalanceStockHistory,
   rebuildAuditLog,
   redateSetupEvents,
   TRAINEE_PERMISSIONS,
 } from './demo-extras';
 import { addMinutes, Random, zonedInstant } from './random';
-import { addExpenses } from './demo-expenses';
+import {
+  addExpenses,
+  addGoodsExpense,
+  backfillExpenseHistory,
+  backfillGoodsHistory,
+} from './demo-expenses';
 
 type OrderDetail = Awaited<ReturnType<OrdersService['getDetail']>>;
 
@@ -1069,6 +1075,7 @@ async function catchUp(ctx: Context): Promise<void> {
     await renumberOrders(ctx);
     const logins = await backfillLogins(ctx);
     const prints = await backfillPrints(ctx);
+    await rebalanceStockHistory(ctx);
     const events = await rebuildAuditLog(ctx);
     say(
       `Заказы уже доходят до сегодняшнего дня. Дополнено: входов сотрудников за ${logins} рабочих дней, строк истории печати ${prints}, событий в журнале ${events}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
@@ -1114,6 +1121,7 @@ async function catchUp(ctx: Context): Promise<void> {
   await renumberOrders(ctx);
   const logins = await backfillLogins(ctx);
   const prints = await backfillPrints(ctx);
+  await rebalanceStockHistory(ctx);
   const events = await rebuildAuditLog(ctx);
   say(
     `Готово за ${Math.round((Date.now() - started) / 1000)} с: ${total} заказов за пропущенные дни, сегодня оплачено ${todayStats.paid} и открыто ${todayStats.open}, смена сегодня открыта; входов сотрудников добавлено за ${logins} рабочих дней, строк истории печати ${prints}, событий в журнале ${events}${enriched.length ? `; ${enriched.join(', ')}` : ''}${todayGaps.length ? `; сегодня: ${todayGaps.join(', ')}` : ''}.`,
@@ -1376,6 +1384,23 @@ async function fillTodayGaps(ctx: Context): Promise<string[]> {
     );
     if (booked) added.push(`расходы (${booked})`);
   }
+  // «Расход компании» товаром today (added later than the rest).
+  const [{ count: goodsToday }] = await ctx.db.query<{ count: number }[]>(
+    `SELECT COUNT(*)::int AS count FROM expenses
+      WHERE shift_id = $1 AND is_goods AND cancelled_at IS NULL`,
+    [shift.id],
+  );
+  if (goodsToday === 0) {
+    const when = new Date(
+      Math.max(
+        new Date(shift.openedAt).getTime() + 30 * 60_000,
+        Date.now() - 50 * 60_000,
+      ),
+    );
+    if (await addGoodsExpense(ctx, cashier, when)) {
+      added.push('расход товаром');
+    }
+  }
   return added;
 }
 
@@ -1506,6 +1531,8 @@ async function enrichDemo(ctx: Context): Promise<string[]> {
     ['объединённый заказ', mergeTwoOrders],
     ['роли «Старший официант», «Владелец», «Кладовщик»', addAccessVariety],
     ['история журнала событий', addHistoryEvents],
+    ['расходы прошлых смен', backfillExpenseHistory],
+    ['расходы товаром прошлых смен', backfillGoodsHistory],
   ];
   const added: string[] = [];
   for (const [label, part] of parts) if (await part(ctx)) added.push(label);
@@ -1916,6 +1943,7 @@ async function run(): Promise<void> {
     await backfillLogins(ctx);
     await backfillPrints(ctx);
     // «Журнал событий»: the history from the data, setup on the eve of day one.
+    await rebalanceStockHistory(ctx);
     await rebuildAuditLog(ctx);
     await redateSetupEvents(ctx, startedAt, setupAt);
     say(

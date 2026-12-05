@@ -7,16 +7,22 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../../config/configuration';
-import { ExpenseKind, PaymentMethodType } from '../../common/constants/enums';
 import {
+  ExpenseKind,
+  PaymentMethodType,
+  StockItemType,
+} from '../../common/constants/enums';
+import {
+  DISH_UNIT_LABELS,
   EXPENSE_KIND_LABELS,
   formatQuantity,
+  INGREDIENT_UNIT_LABELS,
 } from '../../common/constants/labels';
 import { Permission } from '../../common/constants/permissions';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
-import { money } from '../../common/utils/money';
+import { money, sumMoney } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
@@ -24,10 +30,12 @@ import { OrdersService } from '../orders/orders.service';
 import { PaymentMethodsService } from '../payment-methods/payment-methods.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import { ShiftsService } from '../shifts/shifts.service';
+import { StockService } from '../stock/stock.service';
 import { UsersService } from '../users/users.service';
 import type {
   CancelExpenseDto,
   CreateCompanyExpenseDto,
+  CreateCompanyGoodsDto,
   CreateMealExpenseDto,
   ExpenseListQueryDto,
   MealKind,
@@ -42,6 +50,20 @@ const formatSum = (value: number) =>
   `${Math.round(value)
     .toLocaleString('ru-RU')
     .replace(/\u00a0/g, ' ')} сум`;
+
+const UNIT_LABELS: Record<string, string> = {
+  ...INGREDIENT_UNIT_LABELS,
+  ...DISH_UNIT_LABELS,
+};
+
+/** «Говядина × 2 кг, Coca-Cola × 3 шт» — goods taken, for the log. */
+const describeGoods = (lines: ExpenseLine[]) =>
+  lines
+    .map(
+      (line) =>
+        `${line.name} × ${formatQuantity(line.quantity)} ${UNIT_LABELS[line.unit] ?? line.unit}`,
+    )
+    .join(', ');
 
 /** «Плов × 1, Чай × 2» — the dishes of a meal for the log. */
 const describeLines = (lines: ExpenseLine[]) =>
@@ -66,6 +88,7 @@ export class ExpensesService {
     private readonly expenses: ExpensesRepository,
     private readonly orders: OrdersService,
     private readonly shifts: ShiftsService,
+    private readonly stock: StockService,
     private readonly paymentMethods: PaymentMethodsService,
     private readonly users: UsersService,
     private readonly tx: TransactionService,
@@ -94,6 +117,7 @@ export class ExpensesService {
       employeeId: manager ? query.employeeId : actor.id,
       methodId: query.methodId,
       status: query.status,
+      subject: query.kind === ExpenseKind.Company ? query.subject : undefined,
       from: range.from,
       until: range.until,
       timeZone: this.timeZone,
@@ -132,6 +156,65 @@ export class ExpensesService {
         entityId: expenseId,
         summary: `Расход компании ${formatSum(amount)} (${method.name}, смена №${shift.id}): взял(а) ${employee}, ${dto.comment}`,
         details: { kind: ExpenseKind.Company },
+      });
+      return expenseId;
+    });
+    this.notify();
+    return this.view(id);
+  }
+
+  /** What can be taken from the stock as «Расход компании» товаром. */
+  goodsOptions() {
+    return this.expenses.goodsOptions();
+  }
+
+  /**
+   * «Расход компании» товаром: the goods leave the stock (a movement of type
+   * «Расход компании» each) and the expense is their cost. The drawer is not
+   * touched; cancelling puts the goods back.
+   */
+  async createCompanyGoods(dto: CreateCompanyGoodsDto, actor: AuthUser) {
+    const id = await this.tx.run(async () => {
+      const employee = await this.requireEmployee(dto.employeeId);
+      const shift = await this.shifts.requireOpenShift();
+      const expenseId = await this.expenses.insert({
+        kind: ExpenseKind.Company,
+        shiftId: shift.id,
+        amount: 0,
+        isGoods: true,
+        methodId: null,
+        employeeId: dto.employeeId,
+        orderId: null,
+        comment: dto.comment,
+        createdById: actor.id,
+      });
+      const taken = await this.stock.takeForExpense(dto.items, {
+        userId: actor.id,
+        comment: `Расход компании №${expenseId}: ${employee} — ${dto.comment}`,
+      });
+      await this.expenses.insertItems(
+        taken.map((line) => ({
+          expenseId,
+          itemType: line.itemType,
+          dishId: line.itemType === StockItemType.Dish ? line.itemId : null,
+          ingredientId:
+            line.itemType === StockItemType.Ingredient ? line.itemId : null,
+          location: line.location,
+          name: line.name,
+          unit: line.unit,
+          quantity: line.quantity,
+          unitCost: line.unitCost,
+          total: line.total,
+        })),
+      );
+      const amount = sumMoney(taken.map((line) => line.total));
+      await this.expenses.update(expenseId, { amount });
+      await this.audit.record(actor, {
+        action: AuditAction.ExpenseCreate,
+        entityType: 'expense',
+        entityId: expenseId,
+        summary: `Расход компании товаром на ${formatSum(amount)} (смена №${shift.id}): взял(а) ${employee} — ${describeGoods(taken)}. ${dto.comment}`,
+        details: { kind: ExpenseKind.Company, goods: true },
       });
       return expenseId;
     });
@@ -225,6 +308,21 @@ export class ExpensesService {
         );
       }
       const before = await this.expenses.findView(id);
+      if (expense.isGoods) {
+        const items = await this.expenses.findItems(id);
+        await this.stock.returnForExpense(
+          items.map((item) => ({
+            itemType: item.itemType,
+            itemId: (item.dishId ?? item.ingredientId) as number,
+            location: item.location,
+            quantity: item.quantity,
+          })),
+          {
+            userId: actor.id,
+            comment: `Отмена расхода компании №${id}: ${dto.reason}`,
+          },
+        );
+      }
       if (expense.orderId !== null) {
         await this.orders.cancelExpenseOrder(
           expense.orderId,

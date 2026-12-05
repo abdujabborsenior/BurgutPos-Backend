@@ -75,6 +75,10 @@ export enum StockMovementType {
   Transfer = 'TRANSFER',
   WriteOff = 'WRITE_OFF',
   Adjustment = 'ADJUSTMENT',
+  /** «Расход компании» товаром: taken from the stock by an employee. */
+  Expense = 'EXPENSE',
+  /** That expense cancelled: the goods are back. */
+  ExpenseReturn = 'EXPENSE_RETURN',
 }
 
 export enum ShiftStatus {

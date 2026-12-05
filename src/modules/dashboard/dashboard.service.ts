@@ -41,6 +41,8 @@ export class DashboardService {
         count: row?.count ?? 0,
         amount: row?.amount ?? 0,
         cash: row?.cash ?? 0,
+        /** Расход компании товаром со склада (at cost). */
+        goods: row?.goods ?? 0,
       };
     };
     return {

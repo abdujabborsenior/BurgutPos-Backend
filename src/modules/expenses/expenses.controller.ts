@@ -18,6 +18,7 @@ import type { AuthUser } from '../../common/types/auth-user';
 import {
   CancelExpenseDto,
   CreateCompanyExpenseDto,
+  CreateCompanyGoodsDto,
   CreateMealExpenseDto,
   ExpenseListQueryDto,
   SettleOrderExpenseDto,
@@ -47,6 +48,23 @@ export class ExpensesController {
     @CurrentUser() actor: AuthUser,
   ) {
     return this.expenses.createCompany(dto, actor);
+  }
+
+  /** Goods that can be taken from the stock (ingredients, goods of the menu). */
+  @Get('goods')
+  @RequirePermissions(Permission.FinanceManage)
+  goodsOptions() {
+    return this.expenses.goodsOptions();
+  }
+
+  /** «Расход компании» товаром: who took what from the stock and what for. */
+  @Post('company/goods')
+  @RequirePermissions(Permission.FinanceManage)
+  createCompanyGoods(
+    @Body() dto: CreateCompanyGoodsDto,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.expenses.createCompanyGoods(dto, actor);
   }
 
   /** «Расход сотрудника» / «Расход шефа»: dishes from the menu. */

@@ -365,6 +365,9 @@ const DISH_UNIT = (column: string) =>
 const INGREDIENT_UNIT = (column: string) =>
   `CASE ${column} WHEN 'KG' THEN 'кг' WHEN 'G' THEN 'г' WHEN 'L' THEN 'л' WHEN 'ML' THEN 'мл' ELSE 'шт' END`;
 const ACTOR = (u: string) => `COALESCE(${u}.full_name, 'Система')`;
+/** Unit code of a dish or an ingredient (as `expense_items.unit` keeps it). */
+const STOCK_UNIT = (column: string) =>
+  `CASE ${column} WHEN 'KG' THEN 'кг' WHEN 'G' THEN 'г' WHEN 'L' THEN 'л' WHEN 'ML' THEN 'мл' WHEN 'PORTION' THEN 'порц.' ELSE 'шт' END`;
 
 const INSERT = `INSERT INTO audit_events (actor_id, actor_name, action, entity_type, entity_id, summary, created_at)`;
 
@@ -445,8 +448,14 @@ const DERIVED_SQL = [
   `${INSERT}
    SELECT e.created_by_id, ${ACTOR('u')}, 'expense.create', 'expense', e.id,
           CASE e.kind
-            WHEN 'COMPANY' THEN 'Расход компании ' || ${SUM('e.amount')} || ' (' || m.name || ', смена №' || e.shift_id || '): взял(а) '
-                                || COALESCE(emp.full_name, '—') || ', ' || COALESCE(e.comment, '')
+            WHEN 'COMPANY' THEN CASE WHEN e.is_goods
+              THEN 'Расход компании товаром на ' || ${SUM('e.amount')} || ' (смена №' || e.shift_id || '): взял(а) '
+                   || COALESCE(emp.full_name, '—') || ' — '
+                   || COALESCE((SELECT string_agg(g.name || ' × ' || ${QTY('g.quantity')} || ' ' || ${STOCK_UNIT('g.unit')}, ', ' ORDER BY g.id)
+                                  FROM expense_items g WHERE g.expense_id = e.id), '')
+                   || '. ' || COALESCE(e.comment, '')
+              ELSE 'Расход компании ' || ${SUM('e.amount')} || ' (' || m.name || ', смена №' || e.shift_id || '): взял(а) '
+                   || COALESCE(emp.full_name, '—') || ', ' || COALESCE(e.comment, '') END
             ELSE CASE e.kind WHEN 'STAFF' THEN 'Расход сотрудника: ' || COALESCE(emp.full_name, '—')
                              ELSE 'Расход шефа' || COALESCE(', ' || emp.full_name, '') END
                  || ' — ' || ${ORDER_NAME('o', 't')} || ' на ' || ${SUM('e.amount')}
@@ -745,3 +754,47 @@ export async function addHistoryEvents(ctx: Context): Promise<boolean> {
   }
   return rows.length > 0;
 }
+
+/**
+ * The seed writes stock movements «now» and dates them back afterwards, so
+ * the balance a movement remembers belongs to the order it was written in,
+ * not to its time: in «История» a later line could show a balance that the
+ * earlier ones do not lead to, and the last one could differ from the stock
+ * itself. Every balance is therefore counted again in time order, anchored
+ * on what is on stock now: balance = stock now − everything that moved after
+ * it (per ingredient; per dish and place for goods of the menu). Returns how
+ * many lines changed.
+ */
+export async function rebalanceStockHistory(ctx: Context): Promise<number> {
+  const ingredients = await ctx.db.query<{ id: string }[]>(
+    `UPDATE stock_movements m SET balance_after = x.balance
+       FROM (SELECT m.id,
+                    g.quantity - COALESCE(SUM(m.quantity) OVER (
+                      PARTITION BY m.ingredient_id ORDER BY m.created_at DESC, m.id DESC
+                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS balance
+               FROM stock_movements m JOIN ingredients g ON g.id = m.ingredient_id) x
+      WHERE x.id = m.id AND m.balance_after <> x.balance
+    RETURNING m.id`,
+  );
+  const dishes = await ctx.db.query<{ id: string }[]>(
+    `UPDATE stock_movements m SET balance_after = x.balance
+       FROM (SELECT m.id,
+                    CASE m.location WHEN 'WAREHOUSE' THEN d.warehouse_qty ELSE d.sale_qty END
+                    - COALESCE(SUM(m.quantity) OVER (
+                      PARTITION BY m.dish_id, m.location ORDER BY m.created_at DESC, m.id DESC
+                      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS balance
+               FROM stock_movements m JOIN dishes d ON d.id = m.dish_id
+              WHERE m.location IS NOT NULL) x
+      WHERE x.id = m.id AND m.balance_after <> x.balance
+    RETURNING m.id`,
+  );
+  return (rowsOf(ingredients) ?? 0) + (rowsOf(dishes) ?? 0);
+}
+
+/** `db.query` of an UPDATE … RETURNING resolves to `[rows, count]`. */
+const rowsOf = (result: unknown): number | null =>
+  Array.isArray(result) && Array.isArray(result[0])
+    ? (result[0] as unknown[]).length
+    : Array.isArray(result)
+      ? result.length
+      : null;

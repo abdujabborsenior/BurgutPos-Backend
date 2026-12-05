@@ -17,7 +17,9 @@ import { User } from '../../users/entities/user.entity';
 
 /**
  * One «Расход». What each kind carries is fixed by a CHECK constraint:
- *  - COMPANY: who took the money, how (method) and what for (comment);
+ *  - COMPANY: who took money — how (method) and what for (comment) — or
+ *             goods from the stock (`isGoods`, lines in `expense_items`,
+ *             valued at cost; the drawer is not touched);
  *  - STAFF:   whose meal it was and the order with its dishes;
  *  - OWNER:   the order with its dishes and the cash method it was booked
  *             to; the boss himself is optional (he may have no account).
@@ -27,12 +29,14 @@ import { User } from '../../users/entities/user.entity';
  * its shift is still open, so a counted drawer never changes afterwards.
  */
 @Entity('expenses')
-@Check('chk_expenses_amount', `"amount" > 0`)
+// Goods are valued at cost, which may be unknown (0); money never is.
+@Check('chk_expenses_amount', `"amount" > 0 OR ("is_goods" AND "amount" >= 0)`)
 @Check(
   'chk_expenses_kind',
-  `("kind" = 'COMPANY' AND "method_id" IS NOT NULL AND "employee_id" IS NOT NULL AND "order_id" IS NULL)
-   OR ("kind" = 'STAFF' AND "method_id" IS NULL AND "employee_id" IS NOT NULL AND "order_id" IS NOT NULL)
-   OR ("kind" = 'OWNER' AND "method_id" IS NOT NULL AND "order_id" IS NOT NULL)`,
+  `("kind" = 'COMPANY' AND "employee_id" IS NOT NULL AND "order_id" IS NULL
+     AND (("is_goods" AND "method_id" IS NULL) OR (NOT "is_goods" AND "method_id" IS NOT NULL)))
+   OR ("kind" = 'STAFF' AND NOT "is_goods" AND "method_id" IS NULL AND "employee_id" IS NOT NULL AND "order_id" IS NOT NULL)
+   OR ("kind" = 'OWNER' AND NOT "is_goods" AND "method_id" IS NOT NULL AND "order_id" IS NOT NULL)`,
 )
 @Check(
   'chk_expenses_cancel',
@@ -61,6 +65,10 @@ export class Expense {
 
   @Column(moneyColumn)
   amount: number;
+
+  /** Расход компании товаром со склада (the lines are `expense_items`). */
+  @Column({ type: 'boolean', default: false })
+  isGoods: boolean;
 
   /** COMPANY: how the money was paid out; OWNER: the cash method of the sale. */
   @Column({ type: 'int', nullable: true })

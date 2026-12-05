@@ -4,7 +4,8 @@ import type { ExpenseKind } from '../../../common/constants/enums';
 import { num } from '../../../common/utils/sql';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
-import type { ExpenseStatus } from '../dto/expense.dto';
+import type { ExpenseStatus, ExpenseSubject } from '../dto/expense.dto';
+import { ExpenseItem } from '../entities/expense-item.entity';
 import { Expense } from '../entities/expense.entity';
 
 export interface ExpenseListFilter {
@@ -15,6 +16,7 @@ export interface ExpenseListFilter {
   employeeId?: number;
   methodId?: number;
   status?: ExpenseStatus;
+  subject?: ExpenseSubject;
   from?: string;
   /** Exclusive upper bound, local wall-clock time. */
   until?: string;
@@ -36,6 +38,8 @@ export interface ExpenseRow {
   shiftId: number;
   shiftOpen: boolean;
   amount: number;
+  /** Расход компании товаром: `lines` are the goods taken. */
+  isGoods: boolean;
   method: { id: number; name: string; type: string } | null;
   employee: Ref;
   order: { id: number; number: number; status: string } | null;
@@ -54,6 +58,7 @@ interface RawRow {
   shift_id: number;
   shift_open: boolean;
   amount: string;
+  is_goods: boolean;
   method_id: number | null;
   method_name: string | null;
   method_type: string | null;
@@ -79,11 +84,17 @@ interface RawRow {
  * it, a live one its active dishes.
  */
 const SELECT = `
-  SELECT e.id, e.kind, e.shift_id, s.status = 'OPEN' AS shift_open, e.amount,
+  SELECT e.id, e.kind, e.shift_id, s.status = 'OPEN' AS shift_open, e.amount, e.is_goods,
          e.method_id, m.name AS method_name, m.type AS method_type,
          e.employee_id, emp.full_name AS employee_name,
          e.order_id, o.number AS order_number, o.status AS order_status,
-         COALESCE((
+         CASE WHEN e.is_goods THEN COALESCE((
+           SELECT json_agg(json_build_object(
+                    'name', g.name, 'quantity', g.quantity, 'unit', g.unit, 'total', g.total)
+                  ORDER BY g.id)
+             FROM expense_items g WHERE g.expense_id = e.id
+         ), '[]'::json)
+         ELSE COALESCE((
            SELECT json_agg(json_build_object(
                     'name', i.name, 'quantity', i.quantity, 'unit', i.unit, 'total', i.total)
                   ORDER BY i.id)
@@ -92,7 +103,7 @@ const SELECT = `
               AND CASE WHEN o.status = 'CANCELLED'
                        THEN i.status = 'CANCELLED' AND i.cancelled_at = o.cancelled_at
                        ELSE i.status = 'ACTIVE' END
-         ), '[]'::json) AS lines,
+         ), '[]'::json) END AS lines,
          e.comment, e.created_at,
          e.created_by_id, cb.full_name AS created_by_name,
          e.cancelled_at, e.cancelled_by_id, xb.full_name AS cancelled_by_name,
@@ -122,6 +133,7 @@ function toRow(raw: RawRow): ExpenseRow {
     shiftId: raw.shift_id,
     shiftOpen: raw.shift_open,
     amount: num(raw.amount),
+    isGoods: raw.is_goods,
     method:
       raw.method_id === null
         ? null
@@ -165,6 +177,53 @@ export class ExpensesRepository extends BaseRepository<Expense> {
     return (result.identifiers[0] as { id: number }).id;
   }
 
+  async insertItems(rows: Partial<ExpenseItem>[]): Promise<void> {
+    if (!rows.length) return;
+    const repo = this.manager.getRepository(ExpenseItem);
+    await repo.insert(rows.map((row) => repo.create(row)));
+  }
+
+  findItems(expenseId: number): Promise<ExpenseItem[]> {
+    return this.manager
+      .getRepository(ExpenseItem)
+      .find({ where: { expenseId }, order: { id: 'ASC' } });
+  }
+
+  /**
+   * What can be taken from the stock: active ingredients and the goods of
+   * the menu kept on stock, with what is there and the cost of a unit.
+   */
+  async goodsOptions() {
+    const rows = await this.query<{
+      item_type: 'DISH' | 'INGREDIENT';
+      id: number;
+      name: string;
+      unit: string;
+      quantity: string | null;
+      sale_qty: string | null;
+      warehouse_qty: string | null;
+      cost: string;
+    }>(
+      `SELECT 'INGREDIENT' AS item_type, g.id, g.name, g.unit::text AS unit, g.quantity,
+              NULL AS sale_qty, NULL AS warehouse_qty, g.cost_price AS cost
+         FROM ingredients g WHERE g.is_active
+       UNION ALL
+       SELECT 'DISH', d.id, d.name, d.unit::text, NULL, d.sale_qty, d.warehouse_qty, d.cost_price
+         FROM dishes d WHERE d.is_active AND d.track_stock
+        ORDER BY name`,
+    );
+    return rows.map((row) => ({
+      itemType: row.item_type,
+      itemId: row.id,
+      name: row.name,
+      unit: row.unit,
+      unitCost: num(row.cost),
+      quantity: row.quantity === null ? null : num(row.quantity),
+      saleQty: row.sale_qty === null ? null : num(row.sale_qty),
+      warehouseQty: row.warehouse_qty === null ? null : num(row.warehouse_qty),
+    }));
+  }
+
   findByIdForUpdate(id: number): Promise<Expense | null> {
     return this.repo.findOne({
       where: { id },
@@ -196,6 +255,9 @@ export class ExpensesRepository extends BaseRepository<Expense> {
     if (filter.employeeId)
       where.push(`e.employee_id = ${bind(filter.employeeId)}`);
     if (filter.methodId) where.push(`e.method_id = ${bind(filter.methodId)}`);
+    if (filter.subject) {
+      where.push(filter.subject === 'goods' ? 'e.is_goods' : 'NOT e.is_goods');
+    }
     if (filter.from || filter.until) {
       const tz = bind(filter.timeZone);
       if (filter.from) {
@@ -214,7 +276,9 @@ export class ExpensesRepository extends BaseRepository<Expense> {
       where.push(`(e.comment ILIKE ${term} OR emp.full_name ILIKE ${term}
         OR cb.full_name ILIKE ${term}
         OR EXISTS (SELECT 1 FROM order_items si
-                    WHERE si.order_id = e.order_id AND si.name ILIKE ${term}))`);
+                    WHERE si.order_id = e.order_id AND si.name ILIKE ${term})
+        OR EXISTS (SELECT 1 FROM expense_items sg
+                    WHERE sg.expense_id = e.id AND sg.name ILIKE ${term}))`);
     }
     const base = where.join(' AND ');
     const listed =
@@ -241,8 +305,10 @@ export class ExpensesRepository extends BaseRepository<Expense> {
       count: number;
       cancelled_amount: string;
       cancelled_count: number;
+      goods: string;
     }>(
       `SELECT COALESCE(SUM(e.amount) FILTER (WHERE e.cancelled_at IS NULL), 0) AS amount,
+              COALESCE(SUM(e.amount) FILTER (WHERE e.cancelled_at IS NULL AND e.is_goods), 0) AS goods,
               COUNT(*) FILTER (WHERE e.cancelled_at IS NULL)::int AS count,
               COALESCE(SUM(e.amount) FILTER (WHERE e.cancelled_at IS NOT NULL), 0) AS cancelled_amount,
               COUNT(*) FILTER (WHERE e.cancelled_at IS NOT NULL)::int AS cancelled_count
@@ -280,6 +346,8 @@ export class ExpensesRepository extends BaseRepository<Expense> {
       totals: {
         amount: num(totals?.amount),
         count: num(totals?.count),
+        /** Расход компании товаром (valued at cost). */
+        goods: num(totals?.goods),
         cancelled: {
           amount: num(totals?.cancelled_amount),
           count: num(totals?.cancelled_count),

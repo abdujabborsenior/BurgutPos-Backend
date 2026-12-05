@@ -18,7 +18,11 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { ExpenseKind } from '../../../common/constants/enums';
+import {
+  ExpenseKind,
+  StockItemType,
+  StockLocation,
+} from '../../../common/constants/enums';
 import { Trim } from '../../../common/decorators/transform.decorators';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import {
@@ -34,6 +38,10 @@ export type MealKind = (typeof MEAL_KINDS)[number];
 
 export const EXPENSE_STATUSES = ['active', 'cancelled'] as const;
 export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number];
+
+/** Расход компании: money (cash / card) or goods from the stock. */
+export const EXPENSE_SUBJECTS = ['money', 'goods'] as const;
+export type ExpenseSubject = (typeof EXPENSE_SUBJECTS)[number];
 
 export class ExpenseListQueryDto extends PaginationQueryDto {
   @IsEnum(ExpenseKind, { message: 'Укажите вид расхода' })
@@ -54,6 +62,10 @@ export class ExpenseListQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsIn(EXPENSE_STATUSES)
   status?: ExpenseStatus;
+
+  @IsOptional()
+  @IsIn(EXPENSE_SUBJECTS)
+  subject?: ExpenseSubject;
 
   @IsOptional()
   @Matches(DATE_OR_DATE_TIME, { message: DATE_OR_DATE_TIME_MESSAGE })
@@ -87,6 +99,51 @@ export class CreateCompanyExpenseDto {
   @IsNotEmpty({ message: 'Укажите, на что взяты деньги' })
   @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
   comment: string;
+}
+
+export class GoodsLineDto {
+  @IsEnum(StockItemType, { message: 'Некорректная позиция склада' })
+  itemType: StockItemType;
+
+  @Type(() => Number)
+  @IsInt({ message: 'Выберите товар' })
+  @Min(1, { message: 'Выберите товар' })
+  itemId: number;
+
+  /** Goods of the menu: from sale (default) or from the warehouse. */
+  @IsOptional()
+  @IsEnum(StockLocation, { message: 'Некорректное место хранения' })
+  location?: StockLocation;
+
+  @Type(() => Number)
+  @IsNumber(
+    { maxDecimalPlaces: 3 },
+    { message: 'Количество — число (до 3 знаков после запятой)' },
+  )
+  @Min(0.001, { message: 'Количество должно быть больше нуля' })
+  @Max(100_000, { message: 'Слишком большое количество' })
+  quantity: number;
+}
+
+/** «Расход компании» товаром: who took what from the stock and what for. */
+export class CreateCompanyGoodsDto {
+  @Type(() => Number)
+  @IsInt({ message: 'Укажите, кто взял товар' })
+  @Min(1, { message: 'Укажите, кто взял товар' })
+  employeeId: number;
+
+  @Trim()
+  @IsString()
+  @IsNotEmpty({ message: 'Укажите, на что взят товар' })
+  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  comment: string;
+
+  @IsArray()
+  @ArrayMinSize(1, { message: 'Добавьте хотя бы один товар' })
+  @ArrayMaxSize(50, { message: 'Слишком много позиций за один раз' })
+  @ValidateNested({ each: true })
+  @Type(() => GoodsLineDto)
+  items: GoodsLineDto[];
 }
 
 class MealDetailsDto {

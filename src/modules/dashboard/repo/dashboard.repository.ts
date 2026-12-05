@@ -49,9 +49,11 @@ export class DashboardRepository extends BaseRepository<Order> {
       count: number;
       amount: string;
       cash: string;
+      goods: string;
     }>(
       `SELECT e.kind, COUNT(*)::int AS count, COALESCE(SUM(e.amount), 0) AS amount,
-              COALESCE(SUM(e.amount) FILTER (WHERE m.type = 'CASH'), 0) AS cash
+              COALESCE(SUM(e.amount) FILTER (WHERE m.type = 'CASH'), 0) AS cash,
+              COALESCE(SUM(e.amount) FILTER (WHERE e.is_goods), 0) AS goods
          FROM expenses e LEFT JOIN payment_methods m ON m.id = e.method_id
         WHERE e.cancelled_at IS NULL AND ${inLocalDateRange('e.created_at', 1, 2, 3)}
         GROUP BY e.kind`,
@@ -62,6 +64,7 @@ export class DashboardRepository extends BaseRepository<Order> {
       count: num(row.count),
       amount: num(row.amount),
       cash: num(row.cash),
+      goods: num(row.goods),
     }));
   }
 
