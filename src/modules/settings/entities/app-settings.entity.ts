@@ -52,13 +52,6 @@ export class AppSettings {
   })
   serviceChargeOrderTypes: OrderType[];
 
-  /**
-   * Waiter's share, % of their dine-in sales that carry the service charge
-   * (subtotal − discount, without the charge itself). Reporting only.
-   */
-  @Column(percentColumn)
-  waiterCommissionPercent: number;
-
   /** When false, tracked dishes cannot be sold beyond their on-sale quantity. */
   @Column({ type: 'boolean', default: false })
   allowNegativeStock: boolean;

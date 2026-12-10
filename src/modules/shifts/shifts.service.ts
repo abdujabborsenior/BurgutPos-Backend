@@ -6,6 +6,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../../config/configuration';
 import { CashOperationType, ShiftStatus } from '../../common/constants/enums';
+import { formatSum } from '../../common/constants/labels';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
@@ -30,11 +32,6 @@ import {
 
 const userRef = (user: { id: number; fullName: string } | null | undefined) =>
   user ? { id: user.id, fullName: user.fullName } : null;
-
-const formatSum = (value: number) =>
-  `${Math.round(value)
-    .toLocaleString('ru-RU')
-    .replace(/\u00a0/g, ' ')} сум`;
 
 @Injectable()
 export class ShiftsService {
@@ -109,19 +106,22 @@ export class ShiftsService {
   async open(dto: OpenShiftDto, actor: AuthUser) {
     const shift = await this.tx.run(async () => {
       if (await this.shifts.findOpen())
-        throw new ConflictException('Смена уже открыта');
+        throw new ConflictException(t('Смена уже открыта'));
       const created = await this.shifts.create({
         status: ShiftStatus.Open,
         openedById: actor.id,
         openingCash: money(dto.openingCash),
         openComment: dto.comment ?? null,
       });
-      await this.audit.record(actor, {
-        action: AuditAction.ShiftOpen,
-        entityType: 'shift',
-        entityId: created.id,
-        summary: `Смена №${created.id} открыта, в кассе ${formatSum(created.openingCash)}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.ShiftOpen,
+          entityType: 'shift',
+          entityId: created.id,
+          summary: `Смена №${created.id} открыта, в кассе ${formatSum(created.openingCash)}`,
+        })),
+      );
       return created;
     });
     this.realtime.invalidate(['shift', 'dashboard']);
@@ -131,11 +131,14 @@ export class ShiftsService {
   async close(dto: CloseShiftDto, actor: AuthUser) {
     const shiftId = await this.tx.run(async () => {
       const shift = await this.shifts.findOpenLocked('update');
-      if (!shift) throw new ConflictException('Нет открытой смены');
+      if (!shift) throw new ConflictException(t('Нет открытой смены'));
       const open = await this.shifts.countOpenOrders();
       if (open.count > 0) {
         throw new ConflictException(
-          `Есть незакрытые заказы (${open.count}). Закройте или отмените их перед закрытием смены`,
+          t(
+            'Есть незакрытые заказы ({count}). Закройте или отмените их перед закрытием смены',
+            { count: open.count },
+          ),
         );
       }
       const aggregates = await this.shifts.aggregates(shift.id);
@@ -151,16 +154,19 @@ export class ShiftsService {
         closeComment: dto.comment ?? null,
       });
       const difference = subMoney(counted, expected);
-      await this.audit.record(actor, {
-        action: AuditAction.ShiftClose,
-        entityType: 'shift',
-        entityId: shift.id,
-        summary: `Смена №${shift.id} закрыта: выручка ${formatSum(aggregates.revenue)}, в кассе ${formatSum(counted)}${
-          difference === 0
-            ? ', без расхождения'
-            : `, ${difference > 0 ? 'излишек' : 'недостача'} ${formatSum(Math.abs(difference))}`
-        }`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.ShiftClose,
+          entityType: 'shift',
+          entityId: shift.id,
+          summary: `Смена №${shift.id} закрыта: выручка ${formatSum(aggregates.revenue)}, в кассе ${formatSum(counted)}${
+            difference === 0
+              ? ', без расхождения'
+              : `, ${difference > 0 ? 'излишек' : 'недостача'} ${formatSum(Math.abs(difference))}`
+          }`,
+        })),
+      );
       return shift.id;
     });
     this.realtime.invalidate(['shift', 'dashboard', 'counters']);
@@ -180,12 +186,15 @@ export class ShiftsService {
         createdById: actor.id,
       });
       const isIn = dto.type === CashOperationType.In;
-      await this.audit.record(actor, {
-        action: isIn ? AuditAction.CashIn : AuditAction.CashOut,
-        entityType: 'shift',
-        entityId: shift.id,
-        summary: `${isIn ? 'Приход' : 'Расход'} ${formatSum(dto.amount)} (смена №${shift.id}): ${dto.comment}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: isIn ? AuditAction.CashIn : AuditAction.CashOut,
+          entityType: 'shift',
+          entityId: shift.id,
+          summary: `${isIn ? 'Приход' : 'Расход'} ${formatSum(dto.amount)} (смена №${shift.id}): ${dto.comment}`,
+        })),
+      );
       return shift.id;
     });
     this.realtime.invalidate(['shift']);
@@ -233,7 +242,7 @@ export class ShiftsService {
     const shift = await this.shifts.findOpenLocked('update');
     if (!shift) {
       throw new ConflictException({
-        message: 'Смена не открыта. Откройте смену, чтобы продолжить',
+        message: t('Смена не открыта. Откройте смену, чтобы продолжить'),
         code: 'SHIFT_CLOSED',
       });
     }
@@ -244,7 +253,9 @@ export class ShiftsService {
       );
       if (compare(withdrawal, expected) > 0) {
         throw new ConflictException(
-          `В кассе недостаточно наличных: ожидается ${formatSum(expected)}`,
+          t('В кассе недостаточно наличных: ожидается {amount}', {
+            amount: formatSum(expected),
+          }),
         );
       }
     }
@@ -260,7 +271,7 @@ export class ShiftsService {
     const shift = await this.shifts.findOpenLocked('share');
     if (!shift) {
       throw new ConflictException({
-        message: 'Смена не открыта. Откройте смену, чтобы продолжить',
+        message: t('Смена не открыта. Откройте смену, чтобы продолжить'),
         code: 'SHIFT_CLOSED',
       });
     }
@@ -285,7 +296,7 @@ export class ShiftsService {
 
   private async detail(id: number) {
     const shift = await this.shifts.findById(id);
-    if (!shift) throw new NotFoundException('Смена не найдена');
+    if (!shift) throw new NotFoundException(t('Смена не найдена'));
     const aggregates = await this.shifts.aggregates(id);
     const operations = await this.cashOperations.listByShift(id);
     const expected =

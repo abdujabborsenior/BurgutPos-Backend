@@ -1,20 +1,33 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { PaySchedule } from '../../common/constants/enums';
+import { describePaySchedule, formatSum } from '../../common/constants/labels';
 import {
   ALL_PERMISSIONS,
+  DEFAULT_WAITER_PERCENT,
   normalizePermissions,
 } from '../../common/constants/permissions';
 import { AppEvent, type UserAccessRevokedEvent } from '../../common/events';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
+import {
+  formatDateKey,
+  isDateKey,
+  todayInTimeZone,
+} from '../../common/utils/dates';
+import { compare } from '../../common/utils/money';
 import { hashPassword, verifyPassword } from '../../common/utils/password';
 import { isForeignKeyViolation } from '../../common/utils/pg-errors';
+import type { AppConfig } from '../../config/configuration';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
@@ -34,11 +47,26 @@ export interface UserView {
   login: string;
   phone: string | null;
   role: { id: number; name: string; permissionsCount: number } | null;
+  /** The waiter's share, % of dine-in sales (changed by the superadmin only). */
+  waiterPercent: number;
+  /** Pay terms (changed by the superadmin only). */
+  paySchedule: PaySchedule;
+  payPeriodDays: number | null;
+  payRate: number;
+  paySince: string;
   isActive: boolean;
   lastLoginAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+/** "6" / "6,5" — a percent as people write it. */
+const formatPercent = (value: number) => String(value).replace('.', ',');
+
+type PayTerms = Pick<
+  User,
+  'paySchedule' | 'payPeriodDays' | 'payRate' | 'paySince'
+>;
 
 export interface UserOption {
   id: number;
@@ -49,6 +77,7 @@ export interface UserOption {
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
+  private readonly timeZone: string;
 
   constructor(
     private readonly users: UsersRepository,
@@ -56,7 +85,10 @@ export class UsersService {
     private readonly tx: TransactionService,
     private readonly events: EventEmitter2,
     private readonly audit: AuditService,
-  ) {}
+    config: ConfigService,
+  ) {
+    this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
+  }
 
   static toView(user: User): UserView {
     return {
@@ -73,6 +105,11 @@ export class UsersService {
               .length,
           }
         : null,
+      waiterPercent: user.waiterPercent,
+      paySchedule: user.paySchedule,
+      payPeriodDays: user.payPeriodDays,
+      payRate: user.payRate,
+      paySince: user.paySince,
       isActive: user.isActive,
       lastLoginAt: user.lastLoginAt,
       createdAt: user.createdAt,
@@ -110,7 +147,7 @@ export class UsersService {
   async getById(id: number): Promise<UserView> {
     const user = await this.users.findByIdWithRole(id);
     if (!user || user.isSuperadmin) {
-      throw new NotFoundException('Сотрудник не найден');
+      throw new NotFoundException(t('Сотрудник не найден'));
     }
     return UsersService.toView(user);
   }
@@ -125,10 +162,24 @@ export class UsersService {
   }
 
   async create(dto: CreateUserDto, actor: AuthUser): Promise<UserView> {
+    const waiterPercent = dto.waiterPercent ?? DEFAULT_WAITER_PERCENT;
+    this.assertCanSetWaiterPercent(
+      actor,
+      DEFAULT_WAITER_PERCENT,
+      waiterPercent,
+    );
+    const defaults: PayTerms = {
+      paySchedule: PaySchedule.Daily,
+      payPeriodDays: null,
+      payRate: 0,
+      paySince: todayInTimeZone(this.timeZone),
+    };
+    const pay = this.resolvePayTerms(dto, defaults);
+    this.assertCanSetPayTerms(actor, defaults, pay);
     const id = await this.tx.run(async () => {
       await this.roles.getById(dto.roleId);
       if (await this.users.loginExists(dto.login)) {
-        throw new ConflictException('Этот логин уже занят');
+        throw new ConflictException(t('Этот логин уже занят'));
       }
       const user = await this.users.create({
         fullName: dto.fullName,
@@ -136,17 +187,24 @@ export class UsersService {
         passwordHash: await hashPassword(dto.password),
         phone: dto.phone ?? null,
         roleId: dto.roleId,
+        waiterPercent,
+        ...pay,
         isActive: dto.isActive ?? true,
         isSuperadmin: false,
         createdById: actor.id,
       });
       const role = await this.roles.getById(dto.roleId);
-      await this.audit.record(actor, {
-        action: AuditAction.UserCreate,
-        entityType: 'user',
-        entityId: user.id,
-        summary: `Добавлен сотрудник ${dto.fullName} (логин ${dto.login}, роль «${role.name}»)`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.UserCreate,
+          entityType: 'user',
+          entityId: user.id,
+          summary: `Добавлен сотрудник ${dto.fullName} (логин ${dto.login}, роль «${role.name}», процент официанта ${formatPercent(waiterPercent)}%, зарплата ${describePaySchedule(pay.paySchedule, pay.payPeriodDays)}${
+            pay.payRate > 0 ? `, ставка ${formatSum(pay.payRate)}` : ''
+          })`,
+        })),
+      );
       return user.id;
     });
     return this.getById(id);
@@ -160,11 +218,20 @@ export class UsersService {
     await this.tx.run(async () => {
       const user = await this.users.findByIdWithRole(id);
       if (!user || user.isSuperadmin) {
-        throw new NotFoundException('Сотрудник не найден');
+        throw new NotFoundException(t('Сотрудник не найден'));
       }
+      if (dto.waiterPercent !== undefined) {
+        this.assertCanSetWaiterPercent(
+          actor,
+          user.waiterPercent,
+          dto.waiterPercent,
+        );
+      }
+      const pay = this.resolvePayTerms(dto, user);
+      this.assertCanSetPayTerms(actor, user, pay);
       if (dto.isActive === false && id === actor.id) {
         throw new BadRequestException(
-          'Нельзя деактивировать собственную учётную запись',
+          t('Нельзя деактивировать собственную учётную запись'),
         );
       }
       if (dto.roleId !== undefined) await this.roles.getById(dto.roleId);
@@ -172,7 +239,7 @@ export class UsersService {
         dto.login !== undefined &&
         (await this.users.loginExists(dto.login, id))
       ) {
-        throw new ConflictException('Этот логин уже занят');
+        throw new ConflictException(t('Этот логин уже занят'));
       }
 
       const patch: Partial<User> = {};
@@ -181,11 +248,15 @@ export class UsersService {
       if (dto.phone !== undefined) patch.phone = dto.phone || null;
       if (dto.roleId !== undefined) patch.roleId = dto.roleId;
       if (dto.isActive !== undefined) patch.isActive = dto.isActive;
+      if (dto.waiterPercent !== undefined) {
+        patch.waiterPercent = dto.waiterPercent;
+      }
+      if (this.payTermsChanges(user, pay).length) Object.assign(patch, pay);
       if (dto.password !== undefined) {
         patch.passwordHash = await hashPassword(dto.password);
       }
       if (Object.keys(patch).length) await this.users.update(id, patch);
-      await this.auditUpdate(user, dto, actor);
+      await this.auditUpdate(user, dto, pay, actor);
 
       const credentialsChanged =
         dto.password !== undefined ||
@@ -200,65 +271,174 @@ export class UsersService {
     return this.getById(id);
   }
 
-  /** One line per kind of change: the password is a separate event. */
-  private async auditUpdate(user: User, dto: UpdateUserDto, actor: AuthUser) {
-    const changes: string[] = [];
-    if (dto.fullName !== undefined && dto.fullName !== user.fullName)
-      changes.push(`имя «${user.fullName}» → «${dto.fullName}»`);
-    if (dto.login !== undefined && dto.login !== user.login)
-      changes.push(`логин ${user.login} → ${dto.login}`);
-    if (dto.phone !== undefined && (dto.phone || null) !== user.phone)
-      changes.push(`телефон ${dto.phone || '—'}`);
-    if (dto.roleId !== undefined && dto.roleId !== user.roleId) {
-      const role = await this.roles.getById(dto.roleId);
-      changes.push(`роль «${user.role?.name ?? '—'}» → «${role.name}»`);
+  /**
+   * The waiter's percent is money paid out, so only the superadmin sets it.
+   * Anyone else may send it back unchanged (the form always holds it).
+   */
+  private assertCanSetWaiterPercent(
+    actor: AuthUser,
+    current: number,
+    next: number,
+  ): void {
+    if (actor.isSuperadmin || compare(current, next) === 0) return;
+    throw new ForbiddenException(
+      t('Процент официанта может изменить только суперадмин'),
+    );
+  }
+
+  /**
+   * The pay terms after the change: what the form sent over what there was.
+   * Only «раз в N дней» keeps its N — the other schedules drop it.
+   */
+  private resolvePayTerms(dto: Partial<PayTerms>, current: PayTerms): PayTerms {
+    const paySchedule = dto.paySchedule ?? current.paySchedule;
+    const payPeriodDays =
+      paySchedule === PaySchedule.Days
+        ? (dto.payPeriodDays ?? current.payPeriodDays)
+        : null;
+    if (paySchedule === PaySchedule.Days && !payPeriodDays) {
+      throw new BadRequestException(
+        t('Укажите, раз в сколько дней выплачивается зарплата'),
+      );
     }
-    if (dto.isActive !== undefined && dto.isActive !== user.isActive)
-      changes.push(dto.isActive ? 'снова активен' : 'деактивирован');
+    const paySince = dto.paySince ?? current.paySince;
+    // The DTO checks the shape only: «2026-02-31» passes it.
+    if (!isDateKey(paySince)) {
+      throw new BadRequestException(t('Некорректная дата начала учёта'));
+    }
+    return {
+      paySchedule,
+      payPeriodDays,
+      payRate: dto.payRate ?? current.payRate,
+      paySince,
+    };
+  }
+
+  /**
+   * «зарплата ежедневно → раз в 20 дн.; ставка 0 сум → 2 000 000 сум» — for
+   * the log, so always in Russian.
+   */
+  private payTermsChanges(before: PayTerms, after: PayTerms): string[] {
+    return inRussian(() => {
+      const changes: string[] = [];
+      const schedule = (terms: PayTerms) =>
+        describePaySchedule(terms.paySchedule, terms.payPeriodDays);
+      if (schedule(before) !== schedule(after))
+        changes.push(`зарплата ${schedule(before)} → ${schedule(after)}`);
+      if (compare(before.payRate, after.payRate) !== 0)
+        changes.push(
+          `ставка ${formatSum(before.payRate)} → ${formatSum(after.payRate)}`,
+        );
+      if (before.paySince !== after.paySince)
+        changes.push(
+          `учёт зарплаты с ${formatDateKey(before.paySince)} → ${formatDateKey(after.paySince)}`,
+        );
+      return changes;
+    });
+  }
+
+  /** Pay terms are money paid out: the same rule as the waiter's percent. */
+  private assertCanSetPayTerms(
+    actor: AuthUser,
+    before: PayTerms,
+    after: PayTerms,
+  ): void {
+    if (actor.isSuperadmin || !this.payTermsChanges(before, after).length) {
+      return;
+    }
+    throw new ForbiddenException(
+      t('Условия оплаты сотрудника может изменить только суперадмин'),
+    );
+  }
+
+  /** One line per kind of change: the password is a separate event. */
+  private async auditUpdate(
+    user: User,
+    dto: UpdateUserDto,
+    pay: PayTerms,
+    actor: AuthUser,
+  ) {
+    const role =
+      dto.roleId !== undefined && dto.roleId !== user.roleId
+        ? await this.roles.getById(dto.roleId)
+        : null;
+    // The log is one journal, in Russian whatever the request's language.
+    const changes = inRussian(() => {
+      const list: string[] = [];
+      if (dto.fullName !== undefined && dto.fullName !== user.fullName)
+        list.push(`имя «${user.fullName}» → «${dto.fullName}»`);
+      if (dto.login !== undefined && dto.login !== user.login)
+        list.push(`логин ${user.login} → ${dto.login}`);
+      if (dto.phone !== undefined && (dto.phone || null) !== user.phone)
+        list.push(`телефон ${dto.phone || '—'}`);
+      if (role) list.push(`роль «${user.role?.name ?? '—'}» → «${role.name}»`);
+      if (dto.isActive !== undefined && dto.isActive !== user.isActive)
+        list.push(dto.isActive ? 'снова активен' : 'деактивирован');
+      if (
+        dto.waiterPercent !== undefined &&
+        compare(dto.waiterPercent, user.waiterPercent) !== 0
+      )
+        list.push(
+          `процент официанта ${formatPercent(user.waiterPercent)}% → ${formatPercent(dto.waiterPercent)}%`,
+        );
+      list.push(...this.payTermsChanges(user, pay));
+      return list;
+    });
     if (changes.length) {
-      await this.audit.record(actor, {
-        action: AuditAction.UserUpdate,
-        entityType: 'user',
-        entityId: user.id,
-        summary: `Сотрудник ${dto.fullName ?? user.fullName}: ${changes.join('; ')}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.UserUpdate,
+          entityType: 'user',
+          entityId: user.id,
+          summary: `Сотрудник ${dto.fullName ?? user.fullName}: ${changes.join('; ')}`,
+        })),
+      );
     }
     if (dto.password !== undefined) {
-      await this.audit.record(actor, {
-        action: AuditAction.UserPassword,
-        entityType: 'user',
-        entityId: user.id,
-        summary:
-          user.id === actor.id
-            ? `${user.fullName} сменил(а) свой пароль`
-            : `Установлен новый пароль сотруднику ${user.fullName}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.UserPassword,
+          entityType: 'user',
+          entityId: user.id,
+          summary:
+            user.id === actor.id
+              ? `${user.fullName} сменил(а) свой пароль`
+              : `Установлен новый пароль сотруднику ${user.fullName}`,
+        })),
+      );
     }
   }
 
   async delete(id: number, actor: AuthUser): Promise<void> {
     if (id === actor.id) {
       throw new BadRequestException(
-        'Нельзя удалить собственную учётную запись',
+        t('Нельзя удалить собственную учётную запись'),
       );
     }
     const user = await this.users.findByIdWithRole(id);
     if (!user || user.isSuperadmin) {
-      throw new NotFoundException('Сотрудник не найден');
+      throw new NotFoundException(t('Сотрудник не найден'));
     }
     try {
       await this.tx.run(async () => {
         await this.users.delete(id);
-        await this.audit.record(actor, {
-          action: AuditAction.UserDelete,
-          entityType: 'user',
-          summary: `Сотрудник ${user.fullName} (логин ${user.login}) удалён навсегда`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.UserDelete,
+            entityType: 'user',
+            summary: `Сотрудник ${user.fullName} (логин ${user.login}) удалён навсегда`,
+          })),
+        );
       });
     } catch (error) {
       if (isForeignKeyViolation(error)) {
         throw new ConflictException(
-          'Сотрудник связан с заказами или операциями. Деактивируйте его вместо удаления',
+          t(
+            'Сотрудник связан с заказами или операциями. Деактивируйте его вместо удаления',
+          ),
         );
       }
       throw error;
@@ -291,7 +471,7 @@ export class UsersService {
       login: user.login,
       isSuperadmin: user.isSuperadmin,
       roleId: user.roleId,
-      roleName: user.isSuperadmin ? 'Суперадмин' : (user.role?.name ?? null),
+      roleName: user.isSuperadmin ? t('Суперадмин') : (user.role?.name ?? null),
       permissions: user.isSuperadmin
         ? ALL_PERMISSIONS
         : normalizePermissions(user.role?.permissions ?? []),
@@ -319,6 +499,16 @@ export class UsersService {
     const user = await this.users.findByIdWithRole(userId);
     if (!user || !user.isActive || user.isSuperadmin) return null;
     return user.fullName;
+  }
+
+  /**
+   * The share an order's waiter earns, snapshotted when the order is paid.
+   * No waiter — nobody earns it.
+   */
+  async getWaiterPercent(userId: number | null): Promise<number> {
+    if (userId === null) return 0;
+    const user = await this.users.findByIdWithRole(userId);
+    return user?.waiterPercent ?? 0;
   }
 
   async getFullName(userId: number): Promise<string | null> {

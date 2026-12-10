@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { isForeignKeyViolation } from '../../common/utils/pg-errors';
@@ -66,7 +67,7 @@ export class IngredientsService {
 
   async getById(id: number): Promise<Ingredient> {
     const ingredient = await this.ingredients.findById(id);
-    if (!ingredient) throw new NotFoundException('Ингредиент не найден');
+    if (!ingredient) throw new NotFoundException(t('Ингредиент не найден'));
     return ingredient;
   }
 
@@ -74,7 +75,7 @@ export class IngredientsService {
     const id = await this.tx.run(async () => {
       if (await this.ingredients.nameExists(dto.name)) {
         throw new ConflictException(
-          'Ингредиент с таким названием уже существует',
+          t('Ингредиент с таким названием уже существует'),
         );
       }
       const ingredient = await this.ingredients.create({
@@ -88,6 +89,7 @@ export class IngredientsService {
       if (dto.quantity && dto.quantity > 0) {
         await this.stock.adjustIngredient(
           ingredient.id,
+          // i18n-ignore — stored in the stock movement, like the audit log
           { quantity: dto.quantity, comment: 'Начальный остаток' },
           actor,
         );
@@ -103,14 +105,16 @@ export class IngredientsService {
       const ingredient = await this.getById(id);
       if (dto.name && (await this.ingredients.nameExists(dto.name, id))) {
         throw new ConflictException(
-          'Ингредиент с таким названием уже существует',
+          t('Ингредиент с таким названием уже существует'),
         );
       }
       if (dto.unit && dto.unit !== ingredient.unit) {
         const usage = await this.ingredients.usage(id);
         if (usage.movements > 0 || usage.receipts > 0 || usage.recipes > 0) {
           throw new ConflictException(
-            'Единицу измерения нельзя изменить: ингредиент уже используется. Создайте новый ингредиент',
+            t(
+              'Единицу измерения нельзя изменить: ингредиент уже используется. Создайте новый ингредиент',
+            ),
           );
         }
       }
@@ -134,7 +138,10 @@ export class IngredientsService {
       const usage = await this.ingredients.usage(id);
       if (usage.recipes > 0) {
         throw new ConflictException(
-          `Ингредиент используется в техкартах (${usage.recipes}). Сначала уберите его из блюд`,
+          t(
+            'Ингредиент используется в техкартах ({count}). Сначала уберите его из блюд',
+            { count: usage.recipes },
+          ),
         );
       }
       await this.ingredients.update(id, { isActive: false });
@@ -153,24 +160,31 @@ export class IngredientsService {
     const usage = await this.ingredients.usage(id);
     if (usage.movements > 0 || usage.receipts > 0) {
       throw new ConflictException(
-        'По ингредиенту есть движения на складе — его можно только архивировать',
+        t(
+          'По ингредиенту есть движения на складе — его можно только архивировать',
+        ),
       );
     }
     try {
       await this.ingredients.delete(id);
     } catch (error) {
       if (isForeignKeyViolation(error)) {
-        throw new ConflictException('Ингредиент используется в техкартах блюд');
+        throw new ConflictException(
+          t('Ингредиент используется в техкартах блюд'),
+        );
       }
       throw error;
     }
     if (actor) {
-      await this.audit.record(actor, {
-        action: AuditAction.RecordDelete,
-        entityType: 'ingredient',
-        entityId: id,
-        summary: `Удалено навсегда: ингредиент «${ingredient.name}»`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.RecordDelete,
+          entityType: 'ingredient',
+          entityId: id,
+          summary: `Удалено навсегда: ингредиент «${ingredient.name}»`,
+        })),
+      );
     }
     this.realtime.invalidate(['stock', 'menu']);
   }
@@ -180,7 +194,7 @@ export class IngredientsService {
     const unique = [...new Set(ids)];
     if (unique.length !== ids.length) {
       throw new BadRequestException(
-        'Ингредиент указан в техкарте несколько раз',
+        t('Ингредиент указан в техкарте несколько раз'),
       );
     }
     const found = new Map(
@@ -188,10 +202,14 @@ export class IngredientsService {
     );
     for (const id of unique) {
       const ingredient = found.get(id);
-      if (!ingredient) throw new BadRequestException('Ингредиент не найден');
+      if (!ingredient) {
+        throw new BadRequestException(t('Ингредиент не найден'));
+      }
       if (!ingredient.isActive) {
         throw new BadRequestException(
-          `Ингредиент «${ingredient.name}» находится в архиве`,
+          t('Ингредиент «{name}» находится в архиве', {
+            name: ingredient.name,
+          }),
         );
       }
     }

@@ -6,6 +6,7 @@ import {
   ParseIntPipe,
   Post,
   Query,
+  StreamableFile,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/constants/permissions';
@@ -20,7 +21,10 @@ import {
   CreateCompanyExpenseDto,
   CreateCompanyGoodsDto,
   CreateMealExpenseDto,
+  CreateSalaryDto,
+  ExpenseExportQueryDto,
   ExpenseListQueryDto,
+  SalaryPreviewQueryDto,
   SettleOrderExpenseDto,
 } from './dto/expense.dto';
 import { ExpensesService } from './expenses.service';
@@ -38,6 +42,48 @@ export class ExpensesController {
   @RequireAnyPermission(Permission.FinanceManage, Permission.OrdersCreate)
   list(@Query() query: ExpenseListQueryDto, @CurrentUser() actor: AuthUser) {
     return this.expenses.list(query, actor);
+  }
+
+  /** «Скачать Excel» — the superadmin only (checked in the service). */
+  @Get('export')
+  @RequirePermissions(Permission.FinanceManage)
+  async export(
+    @Query() query: ExpenseExportQueryDto,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<StreamableFile> {
+    const { buffer, fileName } = await this.expenses.export(query, actor);
+    return new StreamableFile(buffer, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      disposition: `attachment; filename="${fileName}"`,
+      length: buffer.length,
+    });
+  }
+
+  /** «Зарплата»: what every employee has accumulated since the last payout. */
+  @Get('salary/balances')
+  @RequirePermissions(Permission.FinanceManage)
+  salaryBalances() {
+    return this.expenses.salaryBalances();
+  }
+
+  /** The signed-in employee's own meals since the last payout (and earnings, if allowed). */
+  @Get('salary/me')
+  myBalance(@CurrentUser() actor: AuthUser) {
+    return this.expenses.myBalance(actor);
+  }
+
+  /** What a payout for these days would be. */
+  @Get('salary/preview')
+  @RequirePermissions(Permission.FinanceManage)
+  salaryPreview(@Query() query: SalaryPreviewQueryDto) {
+    return this.expenses.salaryPreview(query);
+  }
+
+  /** «Выплата зарплаты»: closes the meals booked up to the end of the period. */
+  @Post('salary')
+  @RequirePermissions(Permission.FinanceManage)
+  createSalary(@Body() dto: CreateSalaryDto, @CurrentUser() actor: AuthUser) {
+    return this.expenses.createSalary(dto, actor);
   }
 
   /** «Расход компании»: who took how much from the drawer (cash) or by card. */

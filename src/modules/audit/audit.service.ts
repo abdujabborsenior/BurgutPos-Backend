@@ -38,7 +38,7 @@ export class AuditService {
   async record(actor: AuthUser | null, entry: AuditEntry): Promise<void> {
     await this.events.insert({
       actorId: actor?.id ?? null,
-      actorName: actor?.fullName ?? 'Система',
+      actorName: actor?.fullName ?? 'Система', // i18n-ignore — stored in the log
       action: entry.action,
       entityType: entry.entityType ?? null,
       entityId: entry.entityId ?? null,
@@ -79,6 +79,11 @@ export class AuditService {
       query.page,
       query.limit,
     );
+  }
+
+  /** Everything written about the given records — a record's own history. */
+  forEntities(refs: { type: string; id: number }[]) {
+    return this.events.forEntities(refs);
   }
 
   /** What the filters offer: every kind of event and everyone in the log. */

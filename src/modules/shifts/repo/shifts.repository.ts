@@ -33,7 +33,7 @@ export interface ShiftAggregates {
   cashPayments: number;
   cashIn: number;
   cashOut: number;
-  /** «Расходы» paid out of the drawer: расход компании in cash and расход шефа. */
+  /** «Расходы» paid out of the drawer: cash расход компании, расход шефа, зарплата. */
   cashExpenses: number;
   /** Every live expense of the shift by kind (cash or not). */
   expenses: { kind: string; count: number; amount: number }[];

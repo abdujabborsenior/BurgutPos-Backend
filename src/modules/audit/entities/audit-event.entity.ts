@@ -16,6 +16,7 @@ import { User } from '../../users/entities/user.entity';
  */
 @Entity('audit_events')
 @Index('ix_audit_events_created', ['createdAt'])
+@Index('ix_audit_events_entity', ['entityType', 'entityId'])
 export class AuditEvent {
   @PrimaryGeneratedColumn()
   id: number;

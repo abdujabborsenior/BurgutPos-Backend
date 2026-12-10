@@ -20,6 +20,7 @@ import {
   LOCATION_LABELS,
 } from '../../common/constants/labels';
 import { Permission } from '../../common/constants/permissions';
+import { inRussian, t } from '../../common/i18n/t';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
@@ -169,7 +170,7 @@ export class StockService {
       const dish = await this.lockDish(dishId);
       this.assertDishActive(dish);
       if (!dish.trackStock) {
-        throw new ConflictException('Для перемещения включите учёт остатка');
+        throw new ConflictException(t('Для перемещения включите учёт остатка'));
       }
       this.assertDishQuantity(dish, quantity);
       const from = dto.from;
@@ -177,7 +178,11 @@ export class StockService {
       const available = balanceAt(dish, from);
       if (compare(available, quantity) < 0) {
         throw new ConflictException(
-          `Недостаточно ${LOCATION_LABELS[from]}: доступно ${formatQuantity(available)} ${DISH_UNIT_LABELS[dish.unit]}`,
+          t('Недостаточно {location}: доступно {quantity} {unit}', {
+            location: LOCATION_LABELS[from],
+            quantity: formatQuantity(available),
+            unit: DISH_UNIT_LABELS[dish.unit],
+          }),
         );
       }
       const saleDelta = from === StockLocation.Warehouse ? quantity : -quantity;
@@ -221,7 +226,11 @@ export class StockService {
       const available = balanceAt(dish, dto.location);
       if (compare(available, quantity) < 0) {
         throw new ConflictException(
-          `Нельзя списать больше остатка: ${LOCATION_LABELS[dto.location]} ${formatQuantity(available)} ${DISH_UNIT_LABELS[dish.unit]}`,
+          t('Нельзя списать больше остатка: {location} {quantity} {unit}', {
+            location: LOCATION_LABELS[dto.location],
+            quantity: formatQuantity(available),
+            unit: DISH_UNIT_LABELS[dish.unit],
+          }),
         );
       }
       const row = await this.levels.changeDishQty(
@@ -240,12 +249,15 @@ export class StockService {
           dto.reason,
         ),
       ]);
-      await this.audit.record(actor, {
-        action: AuditAction.StockWriteOff,
-        entityType: 'dish',
-        entityId: dishId,
-        summary: `Списание «${dish.name}» ${formatQuantity(quantity)} ${DISH_UNIT_LABELS[dish.unit]} (${LOCATION_LABELS[dto.location]}). Причина: ${dto.reason}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.StockWriteOff,
+          entityType: 'dish',
+          entityId: dishId,
+          summary: `Списание «${dish.name}» ${formatQuantity(quantity)} ${DISH_UNIT_LABELS[dish.unit]} (${LOCATION_LABELS[dto.location]}). Причина: ${dto.reason}`,
+        })),
+      );
     });
     this.realtime.invalidate(['stock', 'menu']);
     return this.dishView(dishId);
@@ -254,13 +266,13 @@ export class StockService {
   async adjustDish(dishId: number, dto: DishAdjustDto, actor: AuthUser) {
     const mode = dto.mode ?? 'set';
     if (dto.saleQty === undefined && dto.warehouseQty === undefined) {
-      throw new BadRequestException('Укажите остаток');
+      throw new BadRequestException(t('Укажите остаток'));
     }
     // «Управление остатками»: only the quantity in sale of a counted dish.
     const quantitiesOnly = !hasPermission(actor, Permission.StockManage);
     if (quantitiesOnly && dto.warehouseQty !== undefined) {
       throw new ForbiddenException(
-        'Недостаточно прав: можно менять только количество в продаже',
+        t('Недостаточно прав: можно менять только количество в продаже'),
       );
     }
     await this.tx.run(async () => {
@@ -268,7 +280,7 @@ export class StockService {
       this.assertDishActive(dish);
       if (quantitiesOnly && !dish.trackStock) {
         throw new ForbiddenException(
-          `Для «${dish.name}» не ведётся учёт остатка`,
+          t('Для «{name}» не ведётся учёт остатка', { name: dish.name }),
         );
       }
       // Targets are resolved under the row lock, so «добавить»/«убрать» count
@@ -299,6 +311,7 @@ export class StockService {
         saleDelta,
         warehouseDelta,
       );
+      // i18n-ignore — stored in the stock movement, like the audit log
       const comment = dto.comment ?? 'Инвентаризация';
       const rows: NewMovement[] = [];
       if (saleDelta !== 0) {
@@ -328,21 +341,26 @@ export class StockService {
         );
       }
       await this.movements.insert(rows);
-      const parts: string[] = [];
-      if (saleDelta !== 0)
-        parts.push(
-          `в продаже ${formatQuantity(dish.saleQty)} → ${formatQuantity(row.saleQty)}`,
-        );
-      if (warehouseDelta !== 0)
-        parts.push(
-          `на складе ${formatQuantity(dish.warehouseQty)} → ${formatQuantity(row.warehouseQty)}`,
-        );
-      await this.audit.record(actor, {
-        action: AuditAction.StockAdjust,
-        entityType: 'dish',
-        entityId: dishId,
-        summary: `Остаток «${dish.name}»: ${parts.join(', ')} ${DISH_UNIT_LABELS[dish.unit]}${dto.comment ? `. ${dto.comment}` : ''}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => {
+          const parts: string[] = [];
+          if (saleDelta !== 0)
+            parts.push(
+              `в продаже ${formatQuantity(dish.saleQty)} → ${formatQuantity(row.saleQty)}`,
+            );
+          if (warehouseDelta !== 0)
+            parts.push(
+              `на складе ${formatQuantity(dish.warehouseQty)} → ${formatQuantity(row.warehouseQty)}`,
+            );
+          return {
+            action: AuditAction.StockAdjust,
+            entityType: 'dish',
+            entityId: dishId,
+            summary: `Остаток «${dish.name}»: ${parts.join(', ')} ${DISH_UNIT_LABELS[dish.unit]}${dto.comment ? `. ${dto.comment}` : ''}`,
+          };
+        }),
+      );
     });
     this.realtime.invalidate(['stock', 'menu']);
     return this.dishView(dishId);
@@ -359,7 +377,10 @@ export class StockService {
       this.assertIngredientActive(ingredient);
       if (compare(ingredient.quantity, quantity) < 0) {
         throw new ConflictException(
-          `Нельзя списать больше остатка: ${formatQuantity(Math.max(ingredient.quantity, 0))} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
+          t('Нельзя списать больше остатка: {quantity} {unit}', {
+            quantity: formatQuantity(Math.max(ingredient.quantity, 0)),
+            unit: INGREDIENT_UNIT_LABELS[ingredient.unit],
+          }),
         );
       }
       const row = await this.levels.changeIngredientQty(
@@ -376,12 +397,15 @@ export class StockService {
           dto.reason,
         ),
       ]);
-      await this.audit.record(actor, {
-        action: AuditAction.StockWriteOff,
-        entityType: 'ingredient',
-        entityId: ingredientId,
-        summary: `Списание ингредиента «${ingredient.name}» ${formatQuantity(quantity)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}. Причина: ${dto.reason}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.StockWriteOff,
+          entityType: 'ingredient',
+          entityId: ingredientId,
+          summary: `Списание ингредиента «${ingredient.name}» ${formatQuantity(quantity)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}. Причина: ${dto.reason}`,
+        })),
+      );
     });
     this.realtime.invalidate(['stock']);
   }
@@ -406,15 +430,19 @@ export class StockService {
           delta,
           row?.quantity ?? target,
           actor.id,
+          // i18n-ignore — stored in the stock movement, like the audit log
           dto.comment ?? 'Инвентаризация',
         ),
       ]);
-      await this.audit.record(actor, {
-        action: AuditAction.StockAdjust,
-        entityType: 'ingredient',
-        entityId: ingredientId,
-        summary: `Остаток ингредиента «${ingredient.name}»: ${formatQuantity(ingredient.quantity)} → ${formatQuantity(row?.quantity ?? target)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.StockAdjust,
+          entityType: 'ingredient',
+          entityId: ingredientId,
+          summary: `Остаток ингредиента «${ingredient.name}»: ${formatQuantity(ingredient.quantity)} → ${formatQuantity(row?.quantity ?? target)} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
+        })),
+      );
     });
     this.realtime.invalidate(['stock']);
   }
@@ -459,7 +487,7 @@ export class StockService {
         (line.location || line.salePrice != null)
       ) {
         throw new BadRequestException(
-          'Для ингредиентов не указываются место хранения и цена продажи',
+          t('Для ингредиентов не указываются место хранения и цена продажи'),
         );
       }
     }
@@ -494,13 +522,12 @@ export class StockService {
     const settings = await this.settings.get();
     await this.tx.run(async () => {
       const receipt = await this.receipts.findByIdForUpdate(id);
-      if (!receipt) throw new NotFoundException('Приход не найден');
+      if (!receipt) throw new NotFoundException(t('Приход не найден'));
       if (receipt.isArchived)
-        throw new ConflictException('Приход уже в архиве');
+        throw new ConflictException(t('Приход уже в архиве'));
       const quantity = receipt.quantity;
-      const comment = dto.reason
-        ? `Отмена прихода: ${dto.reason}`
-        : 'Отмена прихода';
+      // i18n-ignore — stored in the stock movement, like the audit log
+      const comment = `Отмена прихода${dto.reason ? `: ${dto.reason}` : ''}`;
 
       if (
         receipt.itemType === StockItemType.Dish &&
@@ -512,7 +539,15 @@ export class StockService {
         const available = balanceAt(dish, location);
         if (!settings.allowNegativeStock && compare(available, quantity) < 0) {
           throw new ConflictException(
-            `Недостаточно остатка для отмены прихода «${dish.name}»: ${LOCATION_LABELS[location]} ${formatQuantity(available)} ${DISH_UNIT_LABELS[dish.unit]}`,
+            t(
+              'Недостаточно остатка для отмены прихода «{name}»: {location} {quantity} {unit}',
+              {
+                name: dish.name,
+                location: LOCATION_LABELS[location],
+                quantity: formatQuantity(available),
+                unit: DISH_UNIT_LABELS[dish.unit],
+              },
+            ),
           );
         }
         const row = await this.levels.changeDishQty(
@@ -620,7 +655,11 @@ export class StockService {
       if (row.saleQty < 0 && !settings.allowNegativeStock) {
         const available = Math.max(addQty(row.saleQty, quantity), 0);
         throw new ConflictException(
-          `Недостаточно остатка «${row.name}»: в продаже ${formatQuantity(available)} ${DISH_UNIT_LABELS[row.unit]}`,
+          t('Недостаточно остатка «{name}»: в продаже {quantity} {unit}', {
+            name: row.name,
+            quantity: formatQuantity(available),
+            unit: DISH_UNIT_LABELS[row.unit],
+          }),
         );
       }
       rows.push({
@@ -695,14 +734,21 @@ export class StockService {
         this.assertDishActive(dish);
         if (!dish.trackStock) {
           throw new ConflictException(
-            `«${dish.name}» без учёта остатка — взять его со склада нельзя`,
+            t('«{name}» без учёта остатка — взять его со склада нельзя', {
+              name: dish.name,
+            }),
           );
         }
         this.assertDishQuantity(dish, quantity);
         const available = balanceAt(dish, location);
         if (compare(available, quantity) < 0) {
           throw new ConflictException(
-            `Недостаточно «${dish.name}»: ${LOCATION_LABELS[location]} ${formatQuantity(Math.max(available, 0))} ${DISH_UNIT_LABELS[dish.unit]}`,
+            t('Недостаточно «{name}»: {location} {quantity} {unit}', {
+              name: dish.name,
+              location: LOCATION_LABELS[location],
+              quantity: formatQuantity(Math.max(available, 0)),
+              unit: DISH_UNIT_LABELS[dish.unit],
+            }),
           );
         }
         const row = await this.levels.changeDishQty(
@@ -735,11 +781,17 @@ export class StockService {
         const ingredient = await this.lockIngredient(line.itemId);
         this.assertIngredientActive(ingredient);
         if (quantity <= 0) {
-          throw new BadRequestException('Количество должно быть больше нуля');
+          throw new BadRequestException(
+            t('Количество должно быть больше нуля'),
+          );
         }
         if (compare(ingredient.quantity, quantity) < 0) {
           throw new ConflictException(
-            `Недостаточно «${ingredient.name}» на складе: ${formatQuantity(Math.max(ingredient.quantity, 0))} ${INGREDIENT_UNIT_LABELS[ingredient.unit]}`,
+            t('Недостаточно «{name}» на складе: {quantity} {unit}', {
+              name: ingredient.name,
+              quantity: formatQuantity(Math.max(ingredient.quantity, 0)),
+              unit: INGREDIENT_UNIT_LABELS[ingredient.unit],
+            }),
           );
         }
         const row = await this.levels.changeIngredientQty(
@@ -999,25 +1051,27 @@ export class StockService {
 
   private async lockDish(id: number): Promise<DishStockRow> {
     const dish = await this.levels.lockDish(id);
-    if (!dish) throw new NotFoundException('Позиция не найдена');
+    if (!dish) throw new NotFoundException(t('Позиция не найдена'));
     return dish;
   }
 
   private async lockIngredient(id: number): Promise<IngredientStockRow> {
     const ingredient = await this.levels.lockIngredient(id);
-    if (!ingredient) throw new NotFoundException('Ингредиент не найден');
+    if (!ingredient) throw new NotFoundException(t('Ингредиент не найден'));
     return ingredient;
   }
 
   private assertDishActive(dish: DishStockRow): void {
     if (!dish.isActive)
-      throw new ConflictException(`Позиция «${dish.name}» находится в архиве`);
+      throw new ConflictException(
+        t('Позиция «{name}» находится в архиве', { name: dish.name }),
+      );
   }
 
   private assertIngredientActive(ingredient: IngredientStockRow): void {
     if (!ingredient.isActive) {
       throw new ConflictException(
-        `Ингредиент «${ingredient.name}» находится в архиве`,
+        t('Ингредиент «{name}» находится в архиве', { name: ingredient.name }),
       );
     }
   }
@@ -1028,11 +1082,13 @@ export class StockService {
     allowZero = false,
   ): void {
     if (!allowZero && quantity <= 0) {
-      throw new BadRequestException('Количество должно быть больше нуля');
+      throw new BadRequestException(t('Количество должно быть больше нуля'));
     }
     if (!FRACTIONAL_DISH_UNITS.includes(dish.unit) && !isWhole(quantity)) {
       throw new BadRequestException(
-        `«${dish.name}» учитывается поштучно — укажите целое количество`,
+        t('«{name}» учитывается поштучно — укажите целое количество', {
+          name: dish.name,
+        }),
       );
     }
   }
@@ -1058,7 +1114,11 @@ export class StockService {
     const target = subQty(current, value);
     if (target < 0) {
       throw new BadRequestException(
-        `Нельзя убрать больше остатка: ${LOCATION_LABELS[location]} ${formatQuantity(current)} ${DISH_UNIT_LABELS[dish.unit]}`,
+        t('Нельзя убрать больше остатка: {location} {quantity} {unit}', {
+          location: LOCATION_LABELS[location],
+          quantity: formatQuantity(current),
+          unit: DISH_UNIT_LABELS[dish.unit],
+        }),
       );
     }
     return target;
@@ -1106,7 +1166,7 @@ export class StockService {
 
   private async dishView(dishId: number) {
     const dish = await this.levels.findDish(dishId);
-    if (!dish) throw new NotFoundException('Позиция не найдена');
+    if (!dish) throw new NotFoundException(t('Позиция не найдена'));
     return {
       id: dish.id,
       name: dish.name,

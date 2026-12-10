@@ -15,6 +15,7 @@ import {
   type ArchiveStatus,
   PaginationQueryDto,
 } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 import type { CategorySortKey } from '../repo/categories.repository';
 
 export class CategoryListQueryDto extends PaginationQueryDto {
@@ -30,14 +31,14 @@ export class CategoryListQueryDto extends PaginationQueryDto {
 export class CreateCategoryDto {
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название категории' })
-  @MaxLength(100, { message: 'Название — не более 100 символов' })
+  @IsNotEmpty({ message: tk('Укажите название категории') })
+  @MaxLength(100, { message: tk('Название — не более 100 символов') })
   name: string;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
-  @Min(0, { message: 'Порядок не может быть отрицательным' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
+  @Min(0, { message: tk('Порядок не может быть отрицательным') })
   @Max(100000)
   sortOrder?: number;
 }
@@ -46,14 +47,14 @@ export class UpdateCategoryDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название категории' })
-  @MaxLength(100, { message: 'Название — не более 100 символов' })
+  @IsNotEmpty({ message: tk('Укажите название категории') })
+  @MaxLength(100, { message: tk('Название — не более 100 символов') })
   name?: string;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
-  @Min(0, { message: 'Порядок не может быть отрицательным' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
+  @Min(0, { message: tk('Порядок не может быть отрицательным') })
   @Max(100000)
   sortOrder?: number;
 }

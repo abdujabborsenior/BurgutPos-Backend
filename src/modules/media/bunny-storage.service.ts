@@ -4,6 +4,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { t } from '../../common/i18n/t';
 import type { BunnyConfig, MediaConfig } from '../../config/configuration';
 import { MediaStorage } from './media-storage';
 
@@ -55,7 +56,7 @@ export class BunnyMediaStorage extends MediaStorage {
     } catch (error) {
       this.logger.error(`Bunny upload failed: ${String(error)}`);
       throw new InternalServerErrorException(
-        'Хранилище изображений недоступно. Попробуйте ещё раз',
+        t('Хранилище изображений недоступно. Попробуйте ещё раз'),
       );
     }
     if (response.status !== CREATED) {
@@ -64,7 +65,7 @@ export class BunnyMediaStorage extends MediaStorage {
         `Bunny upload rejected (${response.status}): ${(await response.text()).slice(0, 200)}`,
       );
       throw new InternalServerErrorException(
-        'Не удалось сохранить изображение в хранилище',
+        t('Не удалось сохранить изображение в хранилище'),
       );
     }
     return `${this.base}/${path}`;

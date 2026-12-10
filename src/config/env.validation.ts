@@ -32,6 +32,7 @@ export const envValidationSchema = Joi.object({
 
   SUPERADMIN_LOGIN: Joi.string().min(3).max(64).required(),
   SUPERADMIN_PASSWORD: Joi.string().min(6).max(128).required(),
+  // i18n-ignore — developer-facing default, stored as the superadmin's name
   SUPERADMIN_NAME: Joi.string().max(120).default('Суперадмин'),
 
   UPLOAD_DIR: Joi.string().default('uploads'),

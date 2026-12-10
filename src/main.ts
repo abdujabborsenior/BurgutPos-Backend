@@ -8,6 +8,7 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { mkdirSync } from 'node:fs';
 import { AppModule } from './app.module';
+import { langMiddleware } from './common/i18n/t';
 import { validationExceptionFactory } from './common/utils/validation';
 import type { AppConfig } from './config/configuration';
 
@@ -27,6 +28,8 @@ async function bootstrap(): Promise<void> {
   );
   app.use(compression());
   app.use(cookieParser());
+  // Errors and exported files follow the interface language (X-Lang).
+  app.use(langMiddleware);
   app.enableCors({
     origin: config.corsOrigins.length ? config.corsOrigins : false,
     credentials: true,

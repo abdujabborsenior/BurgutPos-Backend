@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { isForeignKeyViolation } from '../../common/utils/pg-errors';
@@ -63,13 +64,13 @@ export class HallsService {
 
   async getHall(id: number): Promise<Hall> {
     const hall = await this.halls.findById(id);
-    if (!hall) throw new NotFoundException('Зал не найден');
+    if (!hall) throw new NotFoundException(t('Зал не найден'));
     return hall;
   }
 
   async createHall(dto: CreateHallDto, actor: AuthUser): Promise<Hall> {
     if (await this.halls.nameExists(dto.name)) {
-      throw new ConflictException('Зал с таким названием уже существует');
+      throw new ConflictException(t('Зал с таким названием уже существует'));
     }
     const hall = await this.halls.create({
       name: dto.name,
@@ -85,13 +86,16 @@ export class HallsService {
     await this.tx.run(async () => {
       const hall = await this.getHall(id);
       if (dto.name && (await this.halls.nameExists(dto.name, id))) {
-        throw new ConflictException('Зал с таким названием уже существует');
+        throw new ConflictException(t('Зал с таким названием уже существует'));
       }
       if (dto.isActive === false && hall.isActive) {
         const open = await this.halls.countOpenOrders(id);
         if (open > 0) {
           throw new ConflictException(
-            `В зале есть открытые заказы (${open}). Закройте их перед архивированием`,
+            t(
+              'В зале есть открытые заказы ({count}). Закройте их перед архивированием',
+              { count: open },
+            ),
           );
         }
       }
@@ -114,17 +118,23 @@ export class HallsService {
       const tablesCount = await this.halls.countTables(id);
       if (tablesCount > 0) {
         throw new ConflictException(
-          `В зале есть столы (${tablesCount}). Удалите или перенесите их, либо архивируйте зал`,
+          t(
+            'В зале есть столы ({count}). Удалите или перенесите их, либо архивируйте зал',
+            { count: tablesCount },
+          ),
         );
       }
       await this.halls.delete(id);
       if (actor) {
-        await this.audit.record(actor, {
-          action: AuditAction.RecordDelete,
-          entityType: 'hall',
-          entityId: id,
-          summary: `Удалено навсегда: зал «${hall.name}»`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.RecordDelete,
+            entityType: 'hall',
+            entityId: id,
+            summary: `Удалено навсегда: зал «${hall.name}»`,
+          })),
+        );
       }
     });
     this.realtime.invalidate(['board', 'halls']);
@@ -166,7 +176,7 @@ export class HallsService {
 
   async getTable(id: number): Promise<DiningTable> {
     const table = await this.tables.findById(id);
-    if (!table) throw new NotFoundException('Стол не найден');
+    if (!table) throw new NotFoundException(t('Стол не найден'));
     return table;
   }
 
@@ -175,7 +185,7 @@ export class HallsService {
       await this.getHall(dto.hallId);
       if (await this.tables.nameExistsInHall(dto.hallId, dto.name)) {
         throw new ConflictException(
-          'Стол с таким названием уже есть в этом зале',
+          t('Стол с таким названием уже есть в этом зале'),
         );
       }
       const table = await this.tables.create({
@@ -195,13 +205,15 @@ export class HallsService {
   async bulkCreateTables(dto: BulkCreateTablesDto) {
     if (dto.from > dto.to) {
       throw new BadRequestException(
-        'Начальный номер не может быть больше конечного',
+        t('Начальный номер не может быть больше конечного'),
       );
     }
     const count = dto.to - dto.from + 1;
     if (count > MAX_BULK_TABLES) {
       throw new BadRequestException(
-        `За один раз можно создать не более ${MAX_BULK_TABLES} столов`,
+        t('За один раз можно создать не более {count} столов', {
+          count: MAX_BULK_TABLES,
+        }),
       );
     }
     const result = await this.tx.run(async () => {
@@ -244,7 +256,7 @@ export class HallsService {
         (await this.tables.nameExistsInHall(hallId, name, id))
       ) {
         throw new ConflictException(
-          'Стол с таким названием уже есть в этом зале',
+          t('Стол с таким названием уже есть в этом зале'),
         );
       }
       if (
@@ -253,7 +265,7 @@ export class HallsService {
         (await this.tables.hasOpenOrder(id))
       ) {
         throw new ConflictException(
-          'На столе открыт заказ. Закройте его перед архивированием',
+          t('На столе открыт заказ. Закройте его перед архивированием'),
         );
       }
       await this.tables.update(id, {
@@ -275,18 +287,21 @@ export class HallsService {
     } catch (error) {
       if (isForeignKeyViolation(error)) {
         throw new ConflictException(
-          'У стола есть история заказов — его можно только архивировать',
+          t('У стола есть история заказов — его можно только архивировать'),
         );
       }
       throw error;
     }
     if (actor) {
-      await this.audit.record(actor, {
-        action: AuditAction.RecordDelete,
-        entityType: 'table',
-        entityId: id,
-        summary: `Удалено навсегда: стол «${table.name}»`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.RecordDelete,
+          entityType: 'table',
+          entityId: id,
+          summary: `Удалено навсегда: стол «${table.name}»`,
+        })),
+      );
     }
     this.realtime.invalidate(['board', 'halls']);
   }
@@ -296,9 +311,9 @@ export class HallsService {
   /** Table that can host a new order: active and inside an active hall. */
   async getTableForOrder(id: number): Promise<DiningTable> {
     const table = await this.tables.findById(id);
-    if (!table) throw new NotFoundException('Стол не найден');
+    if (!table) throw new NotFoundException(t('Стол не найден'));
     if (!table.isActive || !table.hall.isActive) {
-      throw new BadRequestException('Стол недоступен для заказов');
+      throw new BadRequestException(t('Стол недоступен для заказов'));
     }
     return table;
   }

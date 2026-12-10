@@ -18,6 +18,7 @@ import {
   ARCHIVE_STATUSES,
   type ArchiveStatus,
 } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 
 export class PrinterListQueryDto {
   @IsOptional()
@@ -31,24 +32,24 @@ const HOST = /^[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,118}[a-zA-Z0-9])?$/;
 export class CreatePrinterDto {
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название принтера' })
-  @MaxLength(60, { message: 'Название — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название принтера') })
+  @MaxLength(60, { message: tk('Название — не более 60 символов') })
   name: string;
 
   @IsOptional()
-  @IsEnum(PrinterConnection, { message: 'Выберите тип подключения' })
+  @IsEnum(PrinterConnection, { message: tk('Выберите тип подключения') })
   connection?: PrinterConnection;
 
   @IsOptional()
   @Trim()
-  @Matches(HOST, { message: 'Укажите IP-адрес или имя принтера' })
+  @Matches(HOST, { message: tk('Укажите IP-адрес или имя принтера') })
   host?: string | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порт — целое число' })
-  @Min(1, { message: 'Порт — от 1 до 65535' })
-  @Max(65535, { message: 'Порт — от 1 до 65535' })
+  @IsInt({ message: tk('Порт — целое число') })
+  @Min(1, { message: tk('Порт — от 1 до 65535') })
+  @Max(65535, { message: tk('Порт — от 1 до 65535') })
   port?: number | null;
 
   @IsOptional()
@@ -58,7 +59,7 @@ export class CreatePrinterDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(255, { message: 'Описание — не более 255 символов' })
+  @MaxLength(255, { message: tk('Описание — не более 255 символов') })
   description?: string;
 
   @IsOptional()
@@ -73,24 +74,24 @@ export class UpdatePrinterDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название принтера' })
-  @MaxLength(60, { message: 'Название — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название принтера') })
+  @MaxLength(60, { message: tk('Название — не более 60 символов') })
   name?: string;
 
   @IsOptional()
-  @IsEnum(PrinterConnection, { message: 'Выберите тип подключения' })
+  @IsEnum(PrinterConnection, { message: tk('Выберите тип подключения') })
   connection?: PrinterConnection;
 
   @IsOptional()
   @Trim()
-  @Matches(HOST, { message: 'Укажите IP-адрес или имя принтера' })
+  @Matches(HOST, { message: tk('Укажите IP-адрес или имя принтера') })
   host?: string | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порт — целое число' })
-  @Min(1, { message: 'Порт — от 1 до 65535' })
-  @Max(65535, { message: 'Порт — от 1 до 65535' })
+  @IsInt({ message: tk('Порт — целое число') })
+  @Min(1, { message: tk('Порт — от 1 до 65535') })
+  @Max(65535, { message: tk('Порт — от 1 до 65535') })
   port?: number | null;
 
   @IsOptional()
@@ -100,7 +101,7 @@ export class UpdatePrinterDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(255, { message: 'Описание — не более 255 символов' })
+  @MaxLength(255, { message: tk('Описание — не более 255 символов') })
   description?: string | null;
 
   @IsOptional()

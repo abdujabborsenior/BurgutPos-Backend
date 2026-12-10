@@ -1,10 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import type { ExpenseKind } from '../../../common/constants/enums';
-import { num } from '../../../common/utils/sql';
+import type { ExpenseKind, PaySchedule } from '../../../common/constants/enums';
+import { num, WAITER_SHARE_SQL } from '../../../common/utils/sql';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
-import type { ExpenseStatus, ExpenseSubject } from '../dto/expense.dto';
+import type {
+  ExpenseStatus,
+  ExpenseSubject,
+  MealSettlement,
+} from '../dto/expense.dto';
 import { ExpenseItem } from '../entities/expense-item.entity';
 import { Expense } from '../entities/expense.entity';
 
@@ -17,6 +21,7 @@ export interface ExpenseListFilter {
   methodId?: number;
   status?: ExpenseStatus;
   subject?: ExpenseSubject;
+  settlement?: MealSettlement;
   from?: string;
   /** Exclusive upper bound, local wall-clock time. */
   until?: string;
@@ -45,6 +50,18 @@ export interface ExpenseRow {
   order: { id: number; number: number; status: string } | null;
   lines: ExpenseLine[];
   comment: string | null;
+  /** SALARY: the days paid for; COMPANY: the days the money covers. */
+  periodFrom: string | null;
+  periodTo: string | null;
+  /** STAFF: the payout that closed the meal (null — waiting for one). */
+  settledBy: {
+    id: number;
+    periodFrom: string;
+    periodTo: string;
+    createdAt: Date;
+  } | null;
+  /** SALARY: the meals it closed. */
+  settled: { count: number; amount: number } | null;
   createdAt: Date;
   createdBy: Ref;
   cancelledAt: Date | null;
@@ -69,6 +86,13 @@ interface RawRow {
   order_status: string | null;
   lines: ExpenseLine[] | null;
   comment: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  settled_by_id: number | null;
+  settled_from: string | null;
+  settled_to: string | null;
+  settled_at: Date | null;
+  settled: { count: number; amount: string } | null;
   created_at: Date;
   created_by_id: number;
   created_by_name: string;
@@ -104,7 +128,14 @@ const SELECT = `
                        THEN i.status = 'CANCELLED' AND i.cancelled_at = o.cancelled_at
                        ELSE i.status = 'ACTIVE' END
          ), '[]'::json) END AS lines,
-         e.comment, e.created_at,
+         e.comment, e.period_from::text AS period_from, e.period_to::text AS period_to,
+         e.settled_by_id, sb.period_from::text AS settled_from, sb.period_to::text AS settled_to,
+         sb.created_at AS settled_at,
+         CASE WHEN e.kind = 'SALARY' THEN (
+           SELECT json_build_object('count', COUNT(*), 'amount', COALESCE(SUM(sm.amount), 0))
+             FROM expenses sm WHERE sm.settled_by_id = e.id
+         ) END AS settled,
+         e.created_at,
          e.created_by_id, cb.full_name AS created_by_name,
          e.cancelled_at, e.cancelled_by_id, xb.full_name AS cancelled_by_name,
          e.cancel_reason
@@ -114,7 +145,8 @@ const SELECT = `
     LEFT JOIN payment_methods m ON m.id = e.method_id
     LEFT JOIN users emp ON emp.id = e.employee_id
     LEFT JOIN users xb ON xb.id = e.cancelled_by_id
-    LEFT JOIN orders o ON o.id = e.order_id`;
+    LEFT JOIN orders o ON o.id = e.order_id
+    LEFT JOIN expenses sb ON sb.id = e.settled_by_id`;
 
 /** The joins a filter may refer to (search by people, method) — for counts and totals. */
 const FILTER_FROM = `
@@ -158,6 +190,20 @@ function toRow(raw: RawRow): ExpenseRow {
       total: num(line.total),
     })),
     comment: raw.comment,
+    periodFrom: raw.period_from,
+    periodTo: raw.period_to,
+    settledBy:
+      raw.settled_by_id === null
+        ? null
+        : {
+            id: raw.settled_by_id,
+            periodFrom: raw.settled_from ?? '',
+            periodTo: raw.settled_to ?? '',
+            createdAt: raw.settled_at ?? raw.created_at,
+          },
+    settled: raw.settled
+      ? { count: num(raw.settled.count), amount: num(raw.settled.amount) }
+      : null,
     createdAt: raw.created_at,
     createdBy: ref(raw.created_by_id, raw.created_by_name),
     cancelledAt: raw.cancelled_at,
@@ -257,6 +303,13 @@ export class ExpensesRepository extends BaseRepository<Expense> {
     if (filter.methodId) where.push(`e.method_id = ${bind(filter.methodId)}`);
     if (filter.subject) {
       where.push(filter.subject === 'goods' ? 'e.is_goods' : 'NOT e.is_goods');
+    }
+    if (filter.settlement) {
+      where.push(
+        filter.settlement === 'open'
+          ? 'e.settled_by_id IS NULL'
+          : 'e.settled_by_id IS NOT NULL',
+      );
     }
     if (filter.from || filter.until) {
       const tz = bind(filter.timeZone);
@@ -367,4 +420,322 @@ export class ExpensesRepository extends BaseRepository<Expense> {
       },
     };
   }
+
+  // ─────────────────────────────── Staff pay ───────────────────────────────
+
+  /**
+   * An employee with their pay terms, the row locked until the transaction
+   * ends: two payouts for one person are written one after the other, so the
+   * second sees the first (overlapping periods, meals already closed).
+   */
+  async lockPayEmployee(id: number): Promise<PayEmployee | null> {
+    const [row] = await this.query<PayEmployeeRaw>(
+      `${PAY_EMPLOYEES} WHERE u.id = $1 FOR UPDATE OF u`,
+      [id],
+    );
+    return row ? toPayEmployee(row) : null;
+  }
+
+  /** Active employees (or the given ones) with their pay terms and last payout. */
+  async payEmployees(ids?: number[]): Promise<PayEmployee[]> {
+    const rows = await this.query<PayEmployeeRaw>(
+      `${PAY_EMPLOYEES}
+        WHERE u.is_active AND NOT u.is_superadmin
+          ${ids ? 'AND u.id = ANY($1::int[])' : ''}
+        ORDER BY u.full_name, u.id`,
+      ids ? [ids] : [],
+    );
+    return rows.map(toPayEmployee);
+  }
+
+  /**
+   * Meals still waiting for a payout per employee: booked since the employee's
+   * `pay_since` up to the end of `until` (a local date).
+   */
+  async openMeals(
+    until: string,
+    timeZone: string,
+    ids?: number[],
+  ): Promise<Map<number, { count: number; amount: number }>> {
+    const rows = await this.query<{
+      employee_id: number;
+      count: number;
+      amount: string;
+    }>(
+      `SELECT e.employee_id, COUNT(*)::int AS count, SUM(e.amount) AS amount
+         FROM expenses e JOIN users u ON u.id = e.employee_id
+        WHERE e.kind = 'STAFF' AND e.settled_by_id IS NULL AND e.cancelled_at IS NULL
+          AND e.created_at >= u.pay_since::timestamp AT TIME ZONE $2
+          AND e.created_at < ($1::date + 1)::timestamp AT TIME ZONE $2
+          ${ids ? 'AND e.employee_id = ANY($3::int[])' : ''}
+        GROUP BY e.employee_id`,
+      ids ? [until, timeZone, ids] : [until, timeZone],
+    );
+    return new Map(
+      rows.map((row) => [
+        num(row.employee_id),
+        { count: num(row.count), amount: num(row.amount) },
+      ]),
+    );
+  }
+
+  /** One employee's open meals day by day — what a payout up to `until` closes. */
+  async openMealsByDay(
+    employeeId: number,
+    until: string,
+    timeZone: string,
+  ): Promise<{ date: string; count: number; amount: number }[]> {
+    const rows = await this.query<{
+      date: string;
+      count: number;
+      amount: string;
+    }>(
+      `SELECT (e.created_at AT TIME ZONE $3)::date::text AS date,
+              COUNT(*)::int AS count, SUM(e.amount) AS amount
+         FROM expenses e JOIN users u ON u.id = e.employee_id
+        WHERE e.kind = 'STAFF' AND e.employee_id = $1
+          AND e.settled_by_id IS NULL AND e.cancelled_at IS NULL
+          AND e.created_at >= u.pay_since::timestamp AT TIME ZONE $3
+          AND e.created_at < ($2::date + 1)::timestamp AT TIME ZONE $3
+        GROUP BY 1 ORDER BY 1`,
+      [employeeId, until, timeZone],
+    );
+    return rows.map((row) => ({
+      date: row.date,
+      count: num(row.count),
+      amount: num(row.amount),
+    }));
+  }
+
+  /**
+   * The waiter's share earned by each employee over their own period: paid
+   * orders closed on those local days, at the percent snapshotted on payment
+   * — the very figure of «По сотрудникам».
+   */
+  async waiterShares(
+    periods: { employeeId: number; from: string; to: string }[],
+    timeZone: string,
+  ): Promise<Map<number, { orders: number; share: number }>> {
+    const open = periods.filter((period) => period.from <= period.to);
+    if (!open.length) return new Map();
+    const rows = await this.query<{
+      employee_id: number;
+      orders: number;
+      share: string;
+    }>(
+      `SELECT p.employee_id, COUNT(o.id)::int AS orders,
+              COALESCE(SUM(${WAITER_SHARE_SQL}), 0) AS share
+         FROM unnest($1::int[], $2::date[], $3::date[]) AS p(employee_id, date_from, date_to)
+         JOIN orders o ON o.waiter_id = p.employee_id AND o.status = 'PAID'
+          AND o.closed_at >= p.date_from::timestamp AT TIME ZONE $4
+          AND o.closed_at < (p.date_to + 1)::timestamp AT TIME ZONE $4
+        GROUP BY p.employee_id`,
+      [
+        open.map((period) => period.employeeId),
+        open.map((period) => period.from),
+        open.map((period) => period.to),
+        timeZone,
+      ],
+    );
+    return new Map(
+      rows.map((row) => [
+        num(row.employee_id),
+        { orders: num(row.orders), share: num(row.share) },
+      ]),
+    );
+  }
+
+  /** A live payout of the employee whose days meet [from, to]. */
+  async overlappingPayout(
+    employeeId: number,
+    from: string,
+    to: string,
+  ): Promise<{ id: number; periodFrom: string; periodTo: string } | null> {
+    const [row] = await this.query<{
+      id: number;
+      period_from: string;
+      period_to: string;
+    }>(
+      `SELECT id, period_from::text AS period_from, period_to::text AS period_to
+         FROM expenses
+        WHERE kind = 'SALARY' AND employee_id = $1 AND cancelled_at IS NULL
+          AND period_from <= $3::date AND period_to >= $2::date
+        ORDER BY period_from LIMIT 1`,
+      [employeeId, from, to],
+    );
+    return row
+      ? { id: row.id, periodFrom: row.period_from, periodTo: row.period_to }
+      : null;
+  }
+
+  /** Closes the employee's open meals up to the end of `until` by the payout. */
+  async settleMeals(
+    payoutId: number,
+    employeeId: number,
+    until: string,
+    timeZone: string,
+  ): Promise<{ count: number; amount: number }> {
+    const [row] = await this.query<{ count: number; amount: string }>(
+      `WITH closed AS (
+         UPDATE expenses e SET settled_by_id = $1
+           FROM users u
+          WHERE u.id = e.employee_id AND e.employee_id = $2
+            AND e.kind = 'STAFF' AND e.settled_by_id IS NULL AND e.cancelled_at IS NULL
+            AND e.created_at >= u.pay_since::timestamp AT TIME ZONE $4
+            AND e.created_at < ($3::date + 1)::timestamp AT TIME ZONE $4
+         RETURNING e.amount
+       )
+       SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0) AS amount FROM closed`,
+      [payoutId, employeeId, until, timeZone],
+    );
+    return { count: num(row?.count), amount: num(row?.amount) };
+  }
+
+  /** A cancelled payout gives its meals back: they wait for the next one. */
+  async reopenMeals(payoutId: number): Promise<number> {
+    const [row] = await this.query<{ count: number }>(
+      `WITH reopened AS (
+         UPDATE expenses SET settled_by_id = NULL WHERE settled_by_id = $1 RETURNING id
+       )
+       SELECT COUNT(*)::int AS count FROM reopened`,
+      [payoutId],
+    );
+    return num(row?.count);
+  }
+
+  // ─────────────────────────────── Export ───────────────────────────────
+
+  /** Every day of [from, to] (empty days too) with its live expenses by kind. */
+  async dailyTotals(from: string, to: string, timeZone: string) {
+    const rows = await this.query<{
+      date: string;
+      company: string;
+      goods: string;
+      staff: string;
+      salary: string;
+      owner: string;
+      cash: string;
+      count: number;
+    }>(
+      `WITH days AS (
+         SELECT d::date AS date FROM generate_series($1::date, $2::date, interval '1 day') AS d
+       ),
+       spent AS (
+         SELECT (e.created_at AT TIME ZONE $3)::date AS date, e.kind, e.is_goods, e.amount,
+                m.type AS method_type
+           FROM expenses e LEFT JOIN payment_methods m ON m.id = e.method_id
+          WHERE e.cancelled_at IS NULL
+            AND e.created_at >= $1::date::timestamp AT TIME ZONE $3
+            AND e.created_at < ($2::date + 1)::timestamp AT TIME ZONE $3
+       )
+       SELECT d.date::text AS date,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.kind = 'COMPANY' AND NOT s.is_goods), 0) AS company,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.kind = 'COMPANY' AND s.is_goods), 0) AS goods,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.kind = 'STAFF'), 0) AS staff,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.kind = 'SALARY'), 0) AS salary,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.kind = 'OWNER'), 0) AS owner,
+              COALESCE(SUM(s.amount) FILTER (WHERE s.method_type = 'CASH'), 0) AS cash,
+              COUNT(s.kind)::int AS count
+         FROM days d LEFT JOIN spent s ON s.date = d.date
+        GROUP BY d.date ORDER BY d.date`,
+      [from, to, timeZone],
+    );
+    return rows.map((row) => ({
+      date: row.date,
+      company: num(row.company),
+      goods: num(row.goods),
+      staff: num(row.staff),
+      salary: num(row.salary),
+      owner: num(row.owner),
+      cash: num(row.cash),
+      count: num(row.count),
+    }));
+  }
+
+  /** Every expense booked on the local days [from, to], oldest first. */
+  async inDays(from: string, to: string, timeZone: string) {
+    const rows = await this.query<RawRow>(
+      `${SELECT}
+        WHERE e.created_at >= $1::date::timestamp AT TIME ZONE $3
+          AND e.created_at < ($2::date + 1)::timestamp AT TIME ZONE $3
+        ORDER BY e.created_at, e.id`,
+      [from, to, timeZone],
+    );
+    return rows.map(toRow);
+  }
+}
+
+export interface PayEmployee {
+  id: number;
+  fullName: string;
+  roleName: string | null;
+  isActive: boolean;
+  isSuperadmin: boolean;
+  schedule: PaySchedule;
+  periodDays: number | null;
+  rate: number;
+  since: string;
+  lastPayout: {
+    id: number;
+    periodFrom: string;
+    periodTo: string;
+    amount: number;
+    createdAt: Date;
+  } | null;
+}
+
+interface PayEmployeeRaw {
+  id: number;
+  full_name: string;
+  role_name: string | null;
+  is_active: boolean;
+  is_superadmin: boolean;
+  pay_schedule: PaySchedule;
+  pay_period_days: number | null;
+  pay_rate: string;
+  pay_since: string;
+  last_id: number | null;
+  last_from: string | null;
+  last_to: string | null;
+  last_amount: string | null;
+  last_at: Date | null;
+}
+
+/** An employee, their pay terms and the live payout that reaches furthest. */
+const PAY_EMPLOYEES = `
+  SELECT u.id, u.full_name, r.name AS role_name, u.is_active, u.is_superadmin,
+         u.pay_schedule, u.pay_period_days, u.pay_rate, u.pay_since::text AS pay_since,
+         lp.id AS last_id, lp.period_from::text AS last_from, lp.period_to::text AS last_to,
+         lp.amount AS last_amount, lp.created_at AS last_at
+    FROM users u
+    LEFT JOIN roles r ON r.id = u.role_id
+    LEFT JOIN LATERAL (
+      SELECT p.id, p.period_from, p.period_to, p.amount, p.created_at
+        FROM expenses p
+       WHERE p.kind = 'SALARY' AND p.employee_id = u.id AND p.cancelled_at IS NULL
+       ORDER BY p.period_to DESC, p.id DESC LIMIT 1
+    ) lp ON true`;
+
+function toPayEmployee(row: PayEmployeeRaw): PayEmployee {
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    roleName: row.role_name,
+    isActive: row.is_active,
+    isSuperadmin: row.is_superadmin,
+    schedule: row.pay_schedule,
+    periodDays: row.pay_period_days,
+    rate: num(row.pay_rate),
+    since: row.pay_since,
+    lastPayout:
+      row.last_id === null
+        ? null
+        : {
+            id: row.last_id,
+            periodFrom: row.last_from ?? '',
+            periodTo: row.last_to ?? '',
+            amount: num(row.last_amount),
+            createdAt: row.last_at ?? new Date(0),
+          },
+  };
 }

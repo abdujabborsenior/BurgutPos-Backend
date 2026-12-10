@@ -1,11 +1,12 @@
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
+import { tk } from '../../../common/i18n/t';
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 export class DashboardDateQueryDto {
   @IsOptional()
-  @Matches(DATE_KEY, { message: 'Дата должна быть в формате ГГГГ-ММ-ДД' })
+  @Matches(DATE_KEY, { message: tk('Дата должна быть в формате ГГГГ-ММ-ДД') })
   date?: string;
 }
 

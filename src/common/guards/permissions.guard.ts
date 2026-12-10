@@ -11,6 +11,7 @@ import {
   type PermissionRequirement,
 } from '../decorators/permissions.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
+import { t } from '../i18n/t';
 import { type AuthUser, hasPermission } from '../types/auth-user';
 
 @Injectable()
@@ -31,7 +32,7 @@ export class PermissionsGuard implements CanActivate {
     const user = context
       .switchToHttp()
       .getRequest<Request & { user?: AuthUser }>().user;
-    if (!user) throw new ForbiddenException('Недостаточно прав');
+    if (!user) throw new ForbiddenException(t('Недостаточно прав'));
 
     const check = (permission: (typeof requirement.permissions)[number]) =>
       hasPermission(user, permission);
@@ -41,7 +42,7 @@ export class PermissionsGuard implements CanActivate {
         : requirement.permissions.some(check);
 
     if (!allowed) {
-      throw new ForbiddenException('Недостаточно прав для этого действия');
+      throw new ForbiddenException(t('Недостаточно прав для этого действия'));
     }
     return true;
   }

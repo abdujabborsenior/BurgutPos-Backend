@@ -19,28 +19,29 @@ import {
   DATE_OR_DATE_TIME_MESSAGE,
 } from '../../../common/utils/date-range';
 import type { LoginEventSort } from '../repo/login-events.repository';
+import { tk } from '../../../common/i18n/t';
 
 export class LoginDto {
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Введите логин' })
+  @IsNotEmpty({ message: tk('Введите логин') })
   @MaxLength(64)
   login: string;
 
   @IsString()
-  @IsNotEmpty({ message: 'Введите пароль' })
+  @IsNotEmpty({ message: tk('Введите пароль') })
   @MaxLength(128)
   password: string;
 }
 
 export class ChangePasswordDto {
   @IsString()
-  @IsNotEmpty({ message: 'Введите текущий пароль' })
+  @IsNotEmpty({ message: tk('Введите текущий пароль') })
   currentPassword: string;
 
   @IsString()
-  @MinLength(6, { message: 'Новый пароль — минимум 6 символов' })
-  @MaxLength(128, { message: 'Пароль — не более 128 символов' })
+  @MinLength(6, { message: tk('Новый пароль — минимум 6 символов') })
+  @MaxLength(128, { message: tk('Пароль — не более 128 символов') })
   newPassword: string;
 }
 

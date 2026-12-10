@@ -190,7 +190,7 @@ export class DashboardRepository extends BaseRepository<Order> {
             AND ${inLocalDateRange('o.closed_at', 1, 2, 3)}
           GROUP BY o.waiter_id
        )
-       SELECT u.id, u.full_name,
+       SELECT u.id, u.full_name, u.waiter_percent,
               COALESCE(s.orders, 0) AS orders, COALESCE(s.sales, 0) AS sales,
               COALESCE(s.revenue, 0) AS revenue, COALESCE(s.commission, 0) AS commission
          FROM users u
@@ -204,6 +204,8 @@ export class DashboardRepository extends BaseRepository<Order> {
     return rows.map((row) => ({
       userId: num(row.id),
       fullName: String(row.full_name),
+      /** The employee's percent today; each paid order keeps its own. */
+      percent: num(row.waiter_percent),
       ordersCount: num(row.orders),
       sales: num(row.sales),
       revenue: num(row.revenue),

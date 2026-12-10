@@ -8,7 +8,7 @@ import {
 
 describe('permission catalog', () => {
   it('has the 27 switches of the role editor, each once', () => {
-    const catalog = permissionCatalog(6);
+    const catalog = permissionCatalog();
     expect(catalog).toHaveLength(27);
     expect(new Set(catalog.map((item) => item.key)).size).toBe(27);
     expect([...catalog.map((item) => item.key)].sort()).toEqual(
@@ -16,17 +16,17 @@ describe('permission catalog', () => {
     );
   });
 
-  it('fills the waiter commission into its texts', () => {
-    const earnings = permissionCatalog(6.5).find(
+  it('names no rate: every employee has their own percent', () => {
+    const earnings = permissionCatalog().find(
       (item) => item.key === Permission.WaiterEarnings,
     );
-    expect(earnings?.label).toBe('Отображение заработка официанта (6,5%)');
-    expect(earnings?.description).toContain('6,5% от продаж');
+    expect(earnings?.label).toBe('Отображение заработка официанта');
+    expect(earnings?.description).not.toMatch(/\d/);
   });
 
   it('marks exactly the two stand-alone permissions as exclusive', () => {
     expect(
-      permissionCatalog(6)
+      permissionCatalog()
         .filter((item) => item.exclusive)
         .map((item) => item.key),
     ).toEqual([Permission.StockQuantities, Permission.DashboardOnly]);

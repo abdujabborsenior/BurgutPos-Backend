@@ -11,6 +11,7 @@ import {
   SERVICE_BASE_SQL,
   WAITER_SHARE_SQL,
 } from '../../../common/utils/sql';
+import { t } from '../../../common/i18n/t';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
 import { Order } from '../../orders/entities/order.entity';
@@ -90,7 +91,12 @@ const LINE_SUMS = `
   COALESCE(SUM(l.total) FILTER (WHERE l.kind = 'cancelled'), 0) AS cancelled_amount`;
 
 const CATEGORY_ID = `COALESCE(c.id, l.category_id)`;
-const CATEGORY_NAME = `COALESCE(c.name, l.category_name, 'Без категории')`;
+/**
+ * The name of a line's category. «Без категории» is bound as a parameter: it
+ * is shown to people, so it comes in the request's language.
+ */
+const categoryName = (s: Pick<ScopeSql, 'bind'>) =>
+  `COALESCE(c.name, l.category_name, ${s.bind(t('Без категории'))})`;
 
 /** Nullable text column (numbers are accepted as their decimal form). */
 const str = (value: unknown): string | null => {
@@ -553,21 +559,24 @@ export class ReportsRepository extends BaseRepository<Order> {
   /**
    * Per waiter: revenue, revenue without the service charge, the service
    * base (dine-in sales), the service charge and the waiter's share — for
-   * paid orders and, separately, for orders still waiting for payment (their
-   * share uses today's rate `currentRate`, paid ones the snapshotted one).
+   * paid orders and, separately, for orders still waiting for payment. A
+   * paid order counts at the percent snapshotted on payment, a pending one at
+   * its waiter's percent today (no waiter — no share); `percent` is the
+   * employee's percent today.
    */
-  async employees(scope: Scope, currentRate: number) {
+  async employees(scope: Scope) {
     const s = this.scoped(scope);
-    const rate = s.bind(currentRate);
     const rows = await this.query<Row>(
       `WITH scoped AS (
          SELECT o.waiter_id, o.status, o.total, o.service_amount,
                 ${SERVICE_BASE} AS base,
-                CASE WHEN o.status = 'PAID' THEN o.waiter_percent ELSE ${rate}::numeric END AS rate
+                CASE WHEN o.status = 'PAID' THEN o.waiter_percent
+                     ELSE COALESCE(w.waiter_percent, 0) END AS rate
            FROM orders o
+           LEFT JOIN users w ON w.id = o.waiter_id
           WHERE (${s.paid}) OR (${s.pending})
        )
-       SELECT s.waiter_id, u.full_name, r.name AS role_name,
+       SELECT s.waiter_id, u.full_name, r.name AS role_name, u.waiter_percent,
               COUNT(*) FILTER (WHERE s.status = 'PAID')::int AS orders,
               COALESCE(SUM(s.total) FILTER (WHERE s.status = 'PAID'), 0) AS revenue,
               COALESCE(SUM(s.total - s.service_amount) FILTER (WHERE s.status = 'PAID'), 0) AS net,
@@ -583,7 +592,7 @@ export class ReportsRepository extends BaseRepository<Order> {
          FROM scoped s
          LEFT JOIN users u ON u.id = s.waiter_id
          LEFT JOIN roles r ON r.id = u.role_id
-        GROUP BY s.waiter_id, u.full_name, r.name
+        GROUP BY s.waiter_id, u.full_name, r.name, u.waiter_percent
         ORDER BY share DESC, revenue DESC, u.full_name NULLS LAST`,
       s.params,
     );
@@ -599,9 +608,27 @@ export class ReportsRepository extends BaseRepository<Order> {
       userId: row.waiter_id === null ? null : num(row.waiter_id),
       fullName: str(row.full_name),
       roleName: str(row.role_name),
+      percent: row.waiter_id === null ? null : num(row.waiter_percent),
       ...figures(row, ''),
       pending: figures(row, 'p_'),
     }));
+  }
+
+  /** Every employee's waiter percent today, by id. */
+  async waiterPercents(): Promise<Map<number, number>> {
+    const rows = await this.query<Row>(
+      `SELECT id, waiter_percent FROM users WHERE NOT is_superadmin`,
+    );
+    return new Map(rows.map((row) => [num(row.id), num(row.waiter_percent)]));
+  }
+
+  /** An employee's waiter percent today; 0 for an unknown id. */
+  async waiterPercent(userId: number): Promise<number> {
+    const [row] = await this.query<Row>(
+      `SELECT waiter_percent FROM users WHERE id = $1`,
+      [userId],
+    );
+    return num(row?.waiter_percent);
   }
 
   /**
@@ -1037,7 +1064,7 @@ export class ReportsRepository extends BaseRepository<Order> {
     const s = this.scoped(scope);
     const rows = await this.query<Row>(
       `WITH lines AS (${s.itemLines})
-       SELECT ${CATEGORY_ID} AS id, ${CATEGORY_NAME} AS name, ${LINE_SUMS},
+       SELECT ${CATEGORY_ID} AS id, ${categoryName(s)} AS name, ${LINE_SUMS},
               COUNT(DISTINCT l.dish_id) FILTER (WHERE l.kind = 'paid')::int AS dishes
          FROM lines l LEFT JOIN dish_categories c ON c.id = l.category_id
         GROUP BY 1, 2
@@ -1063,7 +1090,7 @@ export class ReportsRepository extends BaseRepository<Order> {
     const only = categoryId ? `AND ${CATEGORY_ID} = ${s.bind(categoryId)}` : '';
     const rows = await this.query<Row>(
       `WITH lines AS (${s.itemLines})
-       SELECT ${CATEGORY_ID} AS category_id, ${CATEGORY_NAME} AS category_name,
+       SELECT ${CATEGORY_ID} AS category_id, ${categoryName(s)} AS category_name,
               d.id AS dish_id, d.name, d.unit, ${LINE_SUMS}
          FROM lines l
          JOIN dishes d ON d.id = l.dish_id

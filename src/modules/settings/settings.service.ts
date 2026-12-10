@@ -4,7 +4,9 @@ import {
   normalizeReceiptLayout,
   RECEIPT_LINES,
   type ReceiptKind,
+  type ReceiptLineSpec,
 } from '../../common/constants/receipt';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { ImageStorageService } from '../media/image-storage.service';
 import { RealtimeService } from '../realtime/realtime.service';
@@ -16,21 +18,20 @@ import { AuditService } from '../audit/audit.service';
 
 export type SettingsView = Omit<AppSettings, 'id' | 'updatedById'>;
 
-/** How the log names a changed setting. */
+/** How the log names a changed setting (the log stays in Russian). */
 const SETTING_LABELS: Partial<Record<keyof UpdateSettingsDto, string>> = {
-  restaurantName: 'название заведения',
-  address: 'адрес',
-  phone: 'телефон',
-  receiptHeader: 'шапка чека',
-  receiptFooter: 'подвал чека',
-  serviceChargePercent: 'процент обслуживания',
-  serviceChargeOrderTypes: 'типы заказов с обслуживанием',
-  waiterCommissionPercent: 'процент официанта',
-  allowNegativeStock: 'продажа в минус',
-  autoPrintKitchenTicket: 'автопечать на кухню',
-  autoPrintReceipt: 'автопечать чека',
-  orderCheck: 'шаблон «Чек стола»',
-  dishCheck: 'шаблон «Чек блюда»',
+  restaurantName: 'название заведения', // i18n-ignore — audit log
+  address: 'адрес', // i18n-ignore — audit log
+  phone: 'телефон', // i18n-ignore — audit log
+  receiptHeader: 'шапка чека', // i18n-ignore — audit log
+  receiptFooter: 'подвал чека', // i18n-ignore — audit log
+  serviceChargePercent: 'процент обслуживания', // i18n-ignore — audit log
+  serviceChargeOrderTypes: 'типы заказов с обслуживанием', // i18n-ignore — audit log
+  allowNegativeStock: 'продажа в минус', // i18n-ignore — audit log
+  autoPrintKitchenTicket: 'автопечать на кухню', // i18n-ignore — audit log
+  autoPrintReceipt: 'автопечать чека', // i18n-ignore — audit log
+  orderCheck: 'шаблон «Чек стола»', // i18n-ignore — audit log
+  dishCheck: 'шаблон «Чек блюда»', // i18n-ignore — audit log
 };
 
 @Injectable()
@@ -43,8 +44,19 @@ export class SettingsService {
   ) {}
 
   /** The lines each printed document can show, for the editor. */
-  receiptLines() {
-    return RECEIPT_LINES;
+  receiptLines(): Record<ReceiptKind, ReceiptLineSpec[]> {
+    const translate = (lines: ReceiptLineSpec[]) =>
+      lines.map((line) => ({
+        ...line,
+        // i18n-ignore — label and hint are tk() keys (constants/receipt.ts)
+        label: t(line.label),
+        // i18n-ignore — a tk() key, as above
+        hint: line.hint && t(line.hint),
+      }));
+    return {
+      orderCheck: translate(RECEIPT_LINES.orderCheck),
+      dishCheck: translate(RECEIPT_LINES.dishCheck),
+    };
   }
 
   async get(): Promise<AppSettings> {
@@ -71,7 +83,6 @@ export class SettingsService {
       receiptFooter: settings.receiptFooter,
       serviceChargePercent: settings.serviceChargePercent,
       serviceChargeOrderTypes: settings.serviceChargeOrderTypes,
-      waiterCommissionPercent: settings.waiterCommissionPercent,
       allowNegativeStock: settings.allowNegativeStock,
       autoPrintKitchenTicket: settings.autoPrintKitchenTicket,
       autoPrintReceipt: settings.autoPrintReceipt,
@@ -100,13 +111,16 @@ export class SettingsService {
         JSON.stringify(patch[key]) !== JSON.stringify(before[key]),
     );
     if (changed.length) {
-      await this.audit.record(actor, {
-        action: AuditAction.SettingsUpdate,
-        entityType: 'settings',
-        summary: `Изменены настройки: ${changed
-          .map((key) => SETTING_LABELS[key] ?? key)
-          .join(', ')}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.SettingsUpdate,
+          entityType: 'settings',
+          summary: `Изменены настройки: ${changed
+            .map((key) => SETTING_LABELS[key] ?? key)
+            .join(', ')}`,
+        })),
+      );
     }
     this.realtime.invalidate(['settings']);
     return this.view();

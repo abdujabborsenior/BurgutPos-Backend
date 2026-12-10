@@ -57,6 +57,24 @@ export class AuditRepository extends BaseRepository<AuditEvent> {
     return qb.getManyAndCount();
   }
 
+  /** Everything written about the given records, oldest first. */
+  async forEntities(
+    refs: { type: string; id: number }[],
+  ): Promise<AuditEvent[]> {
+    if (!refs.length) return [];
+    const qb = this.repo.createQueryBuilder('e');
+    refs.forEach((ref, index) =>
+      qb.orWhere(
+        `(e.entityType = :type${index} AND e.entityId = :id${index})`,
+        {
+          [`type${index}`]: ref.type,
+          [`id${index}`]: ref.id,
+        },
+      ),
+    );
+    return qb.orderBy('e.createdAt', 'ASC').addOrderBy('e.id', 'ASC').getMany();
+  }
+
   /** People who appear in the log — the «Сотрудник» filter. */
   async actors(): Promise<{ id: number; fullName: string }[]> {
     const rows = await this.query<{ id: number; full_name: string }>(

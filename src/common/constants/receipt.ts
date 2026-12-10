@@ -7,6 +7,7 @@
  * settings are always normalised against it, so a renamed or removed line can
  * never leave a receipt half-configured.
  */
+import { tk } from '../i18n/t';
 
 export enum ReceiptFont {
   /** Proportional — headings and labels. */
@@ -33,6 +34,7 @@ export interface ReceiptLineStyle {
 
 export interface ReceiptLineSpec {
   key: string;
+  /** A tk() key — the editor gets it in the request's language. */
   label: string;
   /** false → the line is always printed; only its look can be changed. */
   toggleable: boolean;
@@ -52,50 +54,60 @@ const style = (
 export const ORDER_CHECK_LINES: ReceiptLineSpec[] = [
   {
     key: 'restaurantName',
-    label: 'Название ресторана',
+    label: tk('Название ресторана'),
     toggleable: true,
-    hint: 'Берётся из настроек заведения',
+    hint: tk('Берётся из настроек заведения'),
     default: style(40),
   },
-  { key: 'table', label: 'Номер стола', toggleable: true, default: style(24) },
-  { key: 'waiter', label: 'Официант', toggleable: true, default: style(24) },
+  {
+    key: 'table',
+    label: tk('Номер стола'),
+    toggleable: true,
+    default: style(24),
+  },
+  {
+    key: 'waiter',
+    label: tk('Официант'),
+    toggleable: true,
+    default: style(24),
+  },
   {
     key: 'printedBy',
-    label: 'Напечатал',
+    label: tk('Напечатал'),
     toggleable: true,
-    hint: 'Сотрудник, который печатает чек',
+    hint: tk('Сотрудник, который печатает чек'),
     default: style(24),
   },
   {
     key: 'orderNumber',
-    label: 'Номер заказа',
+    label: tk('Номер заказа'),
     toggleable: true,
     default: style(24, ReceiptWeight.Normal, ReceiptFont.Sans, false),
   },
   {
     key: 'dateTime',
-    label: 'Дата / время',
+    label: tk('Дата / время'),
     toggleable: true,
     default: style(24),
   },
   {
     key: 'subtotal',
-    label: 'Промежуточный итог',
+    label: tk('Промежуточный итог'),
     toggleable: true,
-    hint: 'Сумма позиций, скидка, обслуживание и доставка',
+    hint: tk('Сумма позиций, скидка, обслуживание и доставка'),
     default: style(24, ReceiptWeight.Normal, ReceiptFont.Mono),
   },
   {
     key: 'total',
-    label: 'Итого к оплате',
+    label: tk('Итого к оплате'),
     toggleable: true,
     default: style(36),
   },
   {
     key: 'items',
-    label: 'Позиции',
+    label: tk('Позиции'),
     toggleable: false,
-    hint: 'Печатаются всегда',
+    hint: tk('Печатаются всегда'),
     default: style(24, ReceiptWeight.Normal, ReceiptFont.Sans),
   },
 ];
@@ -104,55 +116,55 @@ export const ORDER_CHECK_LINES: ReceiptLineSpec[] = [
 export const DISH_CHECK_LINES: ReceiptLineSpec[] = [
   {
     key: 'title',
-    label: 'Заголовок (тип / стол)',
+    label: tk('Заголовок (тип / стол)'),
     toggleable: true,
-    hint: '«СТОЛ 5», «С СОБОЙ», «ДОСТАВКА»',
+    hint: tk('«СТОЛ 5», «С СОБОЙ», «ДОСТАВКА»'),
     default: style(50),
   },
   {
     key: 'orderNumber',
-    label: 'Номер заказа',
+    label: tk('Номер заказа'),
     toggleable: true,
     default: style(24, ReceiptWeight.Normal, ReceiptFont.Sans, false),
   },
   {
     key: 'completedBy',
-    label: 'Выполнен (кто сделал)',
+    label: tk('Выполнен (кто сделал)'),
     toggleable: true,
-    hint: 'Сотрудник, который отправил позиции на кухню',
+    hint: tk('Сотрудник, который отправил позиции на кухню'),
     default: style(30),
   },
   {
     key: 'waiter',
-    label: 'Официант (хозяин стола)',
+    label: tk('Официант (хозяин стола)'),
     toggleable: true,
     default: style(30),
   },
   {
     key: 'dateTime',
-    label: 'Дата / время',
+    label: tk('Дата / время'),
     toggleable: true,
     default: style(30, ReceiptWeight.Normal),
   },
   {
     key: 'cancelled',
-    label: 'ОТМЕНЕНО (при отмене)',
+    label: tk('ОТМЕНЕНО (при отмене)'),
     toggleable: false,
-    hint: 'Печатается на талоне отмены',
+    hint: tk('Печатается на талоне отмены'),
     default: style(40),
   },
   {
     key: 'takeaway',
-    label: 'С СОБОЙ (заголовок)',
+    label: tk('С СОБОЙ (заголовок)'),
     toggleable: false,
-    hint: 'Печатается для заказов с собой и доставки',
+    hint: tk('Печатается для заказов с собой и доставки'),
     default: style(30),
   },
   {
     key: 'items',
-    label: 'Позиции',
+    label: tk('Позиции'),
     toggleable: false,
-    hint: 'Печатаются всегда',
+    hint: tk('Печатаются всегда'),
     default: style(32),
   },
 ];

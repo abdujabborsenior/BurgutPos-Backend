@@ -10,5 +10,7 @@ import { ReportsRepository } from './repo/reports.repository';
   imports: [OrdersModule, SettingsModule],
   controllers: [ReportsController, MeController],
   providers: [ReportsService, ReportsRepository, ReportExcelService],
+  // «Расходы» export their own workbook with the same styling.
+  exports: [ReportExcelService],
 })
 export class ReportsModule {}

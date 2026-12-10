@@ -1,4 +1,8 @@
-import { DishUnit, IngredientUnit } from '../../../common/constants/enums';
+import {
+  DishUnit,
+  IngredientUnit,
+  PaySchedule,
+} from '../../../common/constants/enums';
 
 /** Demo catalogue of an Uzbek restaurant (names as they appear on the menu). */
 
@@ -863,65 +867,96 @@ export const MENU: CategorySeed[] = [
   },
 ];
 
+/**
+ * How the demo staff are paid: the administrator once a month, cashiers
+ * every 15 days, waiters daily — on their share, one of them with a base.
+ */
+type DemoPay = {
+  paySchedule: PaySchedule;
+  payPeriodDays?: number;
+  payRate: number;
+};
+
+const MONTHLY_ADMIN: DemoPay = {
+  paySchedule: PaySchedule.Monthly,
+  payRate: 6_000_000,
+};
+const CASHIER_PAY: DemoPay = {
+  paySchedule: PaySchedule.Days,
+  payPeriodDays: 15,
+  payRate: 2_500_000,
+};
+const WAITER_PAY: DemoPay = { paySchedule: PaySchedule.Daily, payRate: 0 };
+
 export const STAFF: {
   fullName: string;
   login: string;
   role: 'Администратор' | 'Кассир' | 'Официант';
   phone: string;
+  pay: DemoPay;
 }[] = [
   {
     fullName: 'Файзулло',
     login: 'fayzullo',
     role: 'Администратор',
     phone: '+998 90 111 22 33',
+    pay: MONTHLY_ADMIN,
   },
   {
     fullName: 'Бобур Кассир',
     login: 'bobur',
     role: 'Кассир',
     phone: '+998 93 444 55 66',
+    pay: CASHIER_PAY,
   },
   {
     fullName: 'Сардор кассир',
     login: 'sardor',
     role: 'Кассир',
     phone: '+998 97 777 88 99',
+    pay: CASHIER_PAY,
   },
   {
     fullName: 'Мохидил',
     login: 'mohidil',
     role: 'Официант',
     phone: '+998 91 120 30 40',
+    pay: WAITER_PAY,
   },
   {
     fullName: 'Карима',
     login: 'karima',
     role: 'Официант',
     phone: '+998 94 210 31 41',
+    pay: WAITER_PAY,
   },
   {
     fullName: 'Ойдиной',
     login: 'oydinoy',
     role: 'Официант',
     phone: '+998 99 310 32 42',
+    pay: WAITER_PAY,
   },
   {
     fullName: 'Озодбек',
     login: 'ozodbek',
     role: 'Официант',
     phone: '+998 90 410 33 43',
+    pay: WAITER_PAY,
   },
   {
     fullName: 'Мансур Рахимов',
     login: 'mansur',
     role: 'Официант',
     phone: '+998 95 510 34 44',
+    pay: { ...WAITER_PAY, payRate: 50_000 },
   },
   {
     fullName: 'Шухрат Мирзаев',
     login: 'shuhrat',
     role: 'Официант',
     phone: '+998 88 610 35 45',
+    pay: WAITER_PAY,
   },
 ];
 

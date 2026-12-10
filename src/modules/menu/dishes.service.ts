@@ -4,6 +4,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { FRACTIONAL_DISH_UNITS } from '../../common/constants/enums';
+import { formatSum } from '../../common/constants/labels';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { isWhole, money, mulMoney, sumMoney } from '../../common/utils/money';
@@ -65,7 +67,7 @@ export class DishesService {
 
   async getDetail(id: number) {
     const dish = await this.dishes.findDetailed(id);
-    if (!dish) throw new NotFoundException('Блюдо не найдено');
+    if (!dish) throw new NotFoundException(t('Блюдо не найдено'));
     const ingredients = (dish.ingredients ?? []).map((line) => ({
       ingredientId: line.ingredientId,
       name: line.ingredient.name,
@@ -89,7 +91,7 @@ export class DishesService {
       if (dto.printerId) await this.printers.assertUsable(dto.printerId);
       if (await this.dishes.nameExistsInCategory(dto.categoryId, dto.name)) {
         throw new ConflictException(
-          'Блюдо с таким названием уже есть в этой категории',
+          t('Блюдо с таким названием уже есть в этой категории'),
         );
       }
       const recipe = dto.ingredients ?? [];
@@ -129,7 +131,7 @@ export class DishesService {
         (await this.dishes.nameExistsInCategory(categoryId, name, id))
       ) {
         throw new ConflictException(
-          'Блюдо с таким названием уже есть в этой категории',
+          t('Блюдо с таким названием уже есть в этой категории'),
         );
       }
       if (
@@ -138,7 +140,9 @@ export class DishesService {
         (!isWhole(dish.saleQty) || !isWhole(dish.warehouseQty))
       ) {
         throw new ConflictException(
-          'Нельзя перевести блюдо в штучный учёт: остаток содержит дробное количество. Сначала проведите инвентаризацию',
+          t(
+            'Нельзя перевести блюдо в штучный учёт: остаток содержит дробное количество. Сначала проведите инвентаризацию',
+          ),
         );
       }
       if (dto.ingredients?.length) {
@@ -165,16 +169,16 @@ export class DishesService {
         await this.dishes.replaceIngredients(id, dto.ingredients);
       }
       if (actor && dto.price !== undefined && dto.price !== dish.price) {
-        const sum = (value: number) =>
-          `${Math.round(value)
-            .toLocaleString('ru-RU')
-            .replace(/\u00a0/g, ' ')} сум`;
-        await this.audit.record(actor, {
-          action: AuditAction.DishPrice,
-          entityType: 'dish',
-          entityId: id,
-          summary: `Цена «${name}»: ${sum(dish.price)} → ${sum(dto.price)}`,
-        });
+        const price = dto.price;
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.DishPrice,
+            entityType: 'dish',
+            entityId: id,
+            summary: `Цена «${name}»: ${formatSum(dish.price)} → ${formatSum(price)}`,
+          })),
+        );
       }
     });
     this.realtime.invalidate(['menu', 'stock']);
@@ -201,19 +205,24 @@ export class DishesService {
     } catch (error) {
       if (isForeignKeyViolation(error)) {
         throw new ConflictException(
-          'Блюдо использовалось в заказах или приходах — его можно только архивировать',
+          t(
+            'Блюдо использовалось в заказах или приходах — его можно только архивировать',
+          ),
         );
       }
       throw error;
     }
     await this.images.remove(dish.imageUrl);
     if (actor) {
-      await this.audit.record(actor, {
-        action: AuditAction.RecordDelete,
-        entityType: 'dish',
-        entityId: id,
-        summary: `Удалено навсегда: блюдо «${dish.name}»`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.RecordDelete,
+          entityType: 'dish',
+          entityId: id,
+          summary: `Удалено навсегда: блюдо «${dish.name}»`,
+        })),
+      );
     }
     this.realtime.invalidate(['menu', 'stock']);
   }
@@ -307,7 +316,7 @@ export class DishesService {
 
   private async getEntity(id: number): Promise<Dish> {
     const dish = await this.dishes.findById(id);
-    if (!dish) throw new NotFoundException('Блюдо не найдено');
+    if (!dish) throw new NotFoundException(t('Блюдо не найдено'));
     return dish;
   }
 

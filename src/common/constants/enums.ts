@@ -116,10 +116,23 @@ export enum CashOperationType {
  *  - COMPANY: money taken out (cash from the drawer or paid by card);
  *  - STAFF: an employee's meal, at the venue's expense (not revenue);
  *  - OWNER: the boss's meal — booked as a cash sale and the same cash taken
- *    straight out of the drawer again, so the drawer still adds up.
+ *    straight out of the drawer again, so the drawer still adds up;
+ *  - SALARY: an employee's pay for a period (cash or card); it closes the
+ *    employee's meals booked up to the end of that period.
  */
 export enum ExpenseKind {
   Company = 'COMPANY',
   Staff = 'STAFF',
   Owner = 'OWNER',
+  Salary = 'SALARY',
+}
+
+/**
+ * How often an employee is paid: every day (waiters), every N days, or once
+ * a month. Meals accumulate until the payday and are closed by the payout.
+ */
+export enum PaySchedule {
+  Daily = 'DAILY',
+  Days = 'DAYS',
+  Monthly = 'MONTHLY',
 }

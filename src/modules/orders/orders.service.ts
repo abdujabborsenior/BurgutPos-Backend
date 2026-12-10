@@ -19,12 +19,14 @@ import {
 } from '../../common/constants/enums';
 import {
   formatQuantity,
+  formatSum,
   ORDER_TYPE_LABELS,
 } from '../../common/constants/labels';
 import {
   Permission,
   WAITER_PERMISSION,
 } from '../../common/constants/permissions';
+import { inRussian, t } from '../../common/i18n/t';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
@@ -75,6 +77,7 @@ import type { OrderPrint } from './entities/order-print.entity';
 import type { Order } from './entities/order.entity';
 import type { Payment } from './entities/payment.entity';
 import { calculateOrderTotals, serviceChargePercent } from './order-calculator';
+import { buildOrderHistory, type OrderHistoryEvent } from './order-history';
 import { OrderCountersRepository } from './repo/order-counters.repository';
 import { OrderItemsRepository } from './repo/order-items.repository';
 import { OrderPrintsRepository } from './repo/order-prints.repository';
@@ -90,11 +93,6 @@ const userRef = (user: { id: number; fullName: string } | null | undefined) =>
  * heartbeats (every 30 s); a lock older than this is treated as free.
  */
 export const ORDER_LOCK_TTL_MS = 90_000;
-
-const formatSum = (value: number) =>
-  `${Math.round(value)
-    .toLocaleString('ru-RU')
-    .replace(/\u00a0/g, ' ')} сум`;
 
 @Injectable()
 export class OrdersService {
@@ -131,7 +129,7 @@ export class OrdersService {
       this.orders.findOpenTableOrders(),
       this.tableDrafts.forBoard(),
     ]);
-    const counts = await this.orders.itemCounts(
+    const counts = await this.orders.lineCounts(
       openOrders.map((order) => order.id),
     );
     const byTable = new Map(openOrders.map((order) => [order.tableId, order]));
@@ -153,7 +151,8 @@ export class OrdersService {
                 createdAt: order.createdAt,
                 total: order.total,
                 guests: order.guests,
-                itemsCount: counts.get(order.id) ?? 0,
+                itemsCount: counts.get(order.id)?.items ?? 0,
+                removedCount: counts.get(order.id)?.removed ?? 0,
                 precheckAt: order.precheckAt,
                 precheckCount: order.precheckCount,
                 waiter: userRef(order.waiter),
@@ -196,10 +195,15 @@ export class OrdersService {
       sortBy: query.sortBy,
       sortOrder: query.sortOrder ?? 'DESC',
     });
-    const counts = await this.orders.itemCounts(items.map((order) => order.id));
+    const counts = await this.orders.lineCounts(items.map((order) => order.id));
     return {
       ...paginated(
-        items.map((order) => this.toListView(order, counts.get(order.id) ?? 0)),
+        items.map((order) =>
+          this.toListView(
+            order,
+            counts.get(order.id) ?? { items: 0, removed: 0 },
+          ),
+        ),
         total,
         query.page,
         query.limit,
@@ -224,14 +228,28 @@ export class OrdersService {
       !hasPermission(actor, Permission.OrdersPreview) &&
       !hasPermission(actor, Permission.ReportsView)
     ) {
-      throw new ForbiddenException('Это заказ другого официанта');
+      throw new ForbiddenException(t('Это заказ другого официанта'));
     }
     return order;
   }
 
+  /** «История сервиса»: what happened to the order, oldest first. */
+  async history(id: number, actor: AuthUser): Promise<OrderHistoryEvent[]> {
+    const order = await this.getForViewer(id, actor);
+    const refs = [{ type: 'order', id }];
+    if (order.expense) refs.push({ type: 'expense', id: order.expense.id });
+    const [journal, target] = await Promise.all([
+      this.audit.forEntities(refs),
+      order.mergedIntoId !== null
+        ? this.orders.findDetailed(order.mergedIntoId)
+        : Promise.resolve(null),
+    ]);
+    return buildOrderHistory(order, journal, target?.number ?? null);
+  }
+
   async getDetail(id: number) {
     const order = await this.orders.findDetailed(id);
-    if (!order) throw new NotFoundException('Заказ не найден');
+    if (!order) throw new NotFoundException(t('Заказ не найден'));
     const [items, payments, prints, expense] = await Promise.all([
       this.items.findByOrder(id),
       this.payments.findByOrder(id),
@@ -246,7 +264,7 @@ export class OrdersService {
   async create(dto: CreateOrderDto, actor: AuthUser) {
     if (dto.type !== OrderType.Table && dto.tableId !== undefined) {
       throw new BadRequestException(
-        'Стол указывается только для заказов за столом',
+        t('Стол указывается только для заказов за столом'),
       );
     }
     if (
@@ -254,7 +272,7 @@ export class OrdersService {
       (dto.deliveryAddress || dto.deliveryFee)
     ) {
       throw new BadRequestException(
-        'Адрес и стоимость доставки указываются только для доставки',
+        t('Адрес и стоимость доставки указываются только для доставки'),
       );
     }
 
@@ -327,16 +345,18 @@ export class OrdersService {
       this.assertNotLocked(order, actor);
       const item = await this.items.findByIdForUpdate(itemId);
       if (!item || item.orderId !== orderId)
-        throw new NotFoundException('Позиция не найдена');
+        throw new NotFoundException(t('Позиция не найдена'));
       if (item.status !== OrderItemStatus.Active) {
-        throw new ConflictException('Позиция уже отменена');
+        throw new ConflictException(t('Позиция уже отменена'));
       }
       const quantity = qty(dto.quantity);
       if (compare(quantity, item.quantity) > 0) {
-        throw new BadRequestException('Нельзя отменить больше, чем заказано');
+        throw new BadRequestException(
+          t('Нельзя отменить больше, чем заказано'),
+        );
       }
       if (!FRACTIONAL_DISH_UNITS.includes(item.unit) && !isWhole(quantity)) {
-        throw new BadRequestException('Укажите целое количество');
+        throw new BadRequestException(t('Укажите целое количество'));
       }
       const returnToStock = dto.returnToStock ?? true;
       const cancellation = {
@@ -378,12 +398,16 @@ export class OrdersService {
         });
       }
       await this.recalculate(order, { resetPrecheck: true });
-      await this.audit.record(actor, {
-        action: AuditAction.OrderItemCancel,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${await this.describe(order)}: отменено «${item.name}» × ${formatQuantity(quantity)} на ${formatSum(mulMoney(item.price, quantity))}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
-      });
+      const title = await this.describe(order);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderItemCancel,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${title}: отменено «${item.name}» × ${formatQuantity(quantity)} на ${formatSum(mulMoney(item.price, quantity))}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(orderId);
@@ -397,14 +421,14 @@ export class OrdersService {
       const isDelivery = order.type === OrderType.Delivery;
       if (!isDelivery && (dto.deliveryAddress || dto.deliveryFee)) {
         throw new BadRequestException(
-          'Адрес и стоимость доставки указываются только для доставки',
+          t('Адрес и стоимость доставки указываются только для доставки'),
         );
       }
       if (isDelivery && dto.deliveryAddress === null) {
-        throw new BadRequestException('Укажите адрес доставки');
+        throw new BadRequestException(t('Укажите адрес доставки'));
       }
       if (isDelivery && dto.customerPhone === null) {
-        throw new BadRequestException('Укажите телефон клиента');
+        throw new BadRequestException(t('Укажите телефон клиента'));
       }
 
       const patch: Partial<Order> = {};
@@ -441,7 +465,7 @@ export class OrdersService {
         ))
       ) {
         throw new BadRequestException(
-          'Выбранный сотрудник не может обслуживать заказы',
+          t('Выбранный сотрудник не может обслуживать заказы'),
         );
       }
       await this.orders.update(orderId, { waiterId: dto.waiterId });
@@ -449,12 +473,16 @@ export class OrdersService {
         ? await this.users.getFullName(order.waiterId)
         : null;
       const after = await this.users.getFullName(dto.waiterId);
-      await this.audit.record(actor, {
-        action: AuditAction.OrderWaiter,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${await this.describe(order)}: официант ${before ?? 'не назначен'} → ${after ?? '—'}`,
-      });
+      const title = await this.describe(order);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderWaiter,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${title}: официант ${before ?? 'не назначен'} → ${after ?? '—'}`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(orderId);
@@ -467,23 +495,26 @@ export class OrdersService {
       this.assertNotLocked(order, actor);
       if (order.type !== OrderType.Table) {
         throw new BadRequestException(
-          'Перенос на другой стол доступен только для заказов за столом',
+          t('Перенос на другой стол доступен только для заказов за столом'),
         );
       }
       if (order.tableId === dto.tableId) {
-        throw new BadRequestException('Заказ уже находится за этим столом');
+        throw new BadRequestException(t('Заказ уже находится за этим столом'));
       }
       const table = await this.halls.getTableForOrder(dto.tableId);
       await this.tableDrafts.assertFree(table.id, actor);
       const from = await this.describe(order);
       await this.orders.update(orderId, { tableId: table.id });
       await this.tableDrafts.clear(table.id);
-      await this.audit.record(actor, {
-        action: AuditAction.OrderMove,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${from} перенесён за «${table.name}»`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderMove,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${from} перенесён за «${table.name}»`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(orderId);
@@ -492,7 +523,7 @@ export class OrdersService {
   /** Joins tables: moves every line of this order into the target order. */
   async merge(orderId: number, dto: MergeOrderDto, actor: AuthUser) {
     if (orderId === dto.targetOrderId) {
-      throw new BadRequestException('Нельзя объединить заказ с самим собой');
+      throw new BadRequestException(t('Нельзя объединить заказ с самим собой'));
     }
     await this.tx.run(async () => {
       // Lock both rows in ascending id order to rule out deadlocks.
@@ -528,12 +559,17 @@ export class OrdersService {
         lockedById: null,
         lockedAt: null,
       });
-      await this.audit.record(actor, {
-        action: AuditAction.OrderMerge,
-        entityType: 'order',
-        entityId: target.id,
-        summary: `${await this.describe(source)} объединён с заказом ${await this.describe(target)}`,
-      });
+      const merged = await this.describe(source);
+      const into = await this.describe(target);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderMerge,
+          entityType: 'order',
+          entityId: target.id,
+          summary: `${merged} объединён с заказом ${into}`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(dto.targetOrderId);
@@ -547,14 +583,16 @@ export class OrdersService {
       const value = money(dto.value);
       const remove = dto.type === null || value === 0;
       if (!remove && dto.type === DiscountType.Percent && value > 100) {
-        throw new BadRequestException('Скидка не может превышать 100%');
+        throw new BadRequestException(t('Скидка не может превышать 100%'));
       }
       if (
         !remove &&
         dto.type === DiscountType.Amount &&
         compare(value, order.subtotal) > 0
       ) {
-        throw new BadRequestException('Скидка не может превышать сумму заказа');
+        throw new BadRequestException(
+          t('Скидка не может превышать сумму заказа'),
+        );
       }
       order.discountType = remove ? null : dto.type;
       order.discountValue = remove ? 0 : value;
@@ -563,18 +601,22 @@ export class OrdersService {
         discountValue: order.discountValue,
       });
       await this.recalculate(order, { resetPrecheck: true });
-      await this.audit.record(actor, {
-        action: AuditAction.OrderDiscount,
-        entityType: 'order',
-        entityId: orderId,
-        summary: remove
-          ? `${await this.describe(order)}: скидка снята`
-          : `${await this.describe(order)}: скидка ${
-              dto.type === DiscountType.Percent
-                ? `${formatQuantity(value)}%`
-                : formatSum(value)
-            } (−${formatSum(order.discountAmount)})`,
-      });
+      const title = await this.describe(order);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderDiscount,
+          entityType: 'order',
+          entityId: orderId,
+          summary: remove
+            ? `${title}: скидка снята`
+            : `${title}: скидка ${
+                dto.type === DiscountType.Percent
+                  ? `${formatQuantity(value)}%`
+                  : formatSum(value)
+              } (−${formatSum(order.discountAmount)})`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(orderId);
@@ -586,7 +628,7 @@ export class OrdersService {
       this.assertCanModify(order, actor);
       this.assertNotLocked(order, actor);
       if ((await this.items.countActive(orderId)) === 0) {
-        throw new ConflictException('В заказе нет позиций');
+        throw new ConflictException(t('В заказе нет позиций'));
       }
       await this.orders.update(orderId, {
         precheckAt: new Date(),
@@ -605,10 +647,10 @@ export class OrdersService {
    */
   async recordReceiptPrint(orderId: number, actor: AuthUser) {
     const order = await this.orders.findById(orderId);
-    if (!order) throw new NotFoundException('Заказ не найден');
+    if (!order) throw new NotFoundException(t('Заказ не найден'));
     if (order.status !== OrderStatus.Paid) {
       throw new ConflictException(
-        'Чек печатается только для оплаченного заказа',
+        t('Чек печатается только для оплаченного заказа'),
       );
     }
     await this.logPrint(orderId, OrderPrintKind.Receipt, actor);
@@ -632,7 +674,6 @@ export class OrdersService {
   }
 
   async pay(orderId: number, dto: PayOrderDto, actor: AuthUser) {
-    const settings = await this.settings.get();
     await this.tx.run(async () => {
       const order = await this.lockOpenOrder(orderId);
       this.assertCanModify(order, actor);
@@ -640,7 +681,7 @@ export class OrdersService {
       const shift = await this.shifts.requireOpenShift();
       if ((await this.items.countActive(orderId)) === 0) {
         throw new ConflictException(
-          'В заказе нет позиций. Отмените пустой заказ',
+          t('В заказе нет позиций. Отмените пустой заказ'),
         );
       }
 
@@ -655,11 +696,14 @@ export class OrdersService {
       }));
       const received = sumMoney(lines.map((line) => line.amount));
       if (total > 0 && lines.length === 0) {
-        throw new BadRequestException('Укажите способ оплаты');
+        throw new BadRequestException(t('Укажите способ оплаты'));
       }
       if (compare(received, total) < 0) {
         throw new BadRequestException(
-          `Недостаточно средств: к оплате ${formatSum(total)}, внесено ${formatSum(received)}`,
+          t('Недостаточно средств: к оплате {total}, внесено {received}', {
+            total: formatSum(total),
+            received: formatSum(received),
+          }),
         );
       }
       const change = subMoney(received, total);
@@ -668,7 +712,9 @@ export class OrdersService {
       );
       if (compare(change, cashReceived) > 0) {
         throw new BadRequestException(
-          'Сдача выдаётся только наличными: безналичная оплата превышает сумму к оплате',
+          t(
+            'Сдача выдаётся только наличными: безналичная оплата превышает сумму к оплате',
+          ),
         );
       }
 
@@ -707,7 +753,9 @@ export class OrdersService {
         paidAmount: total,
         receivedAmount: received,
         changeAmount: change,
-        waiterPercent: settings.waiterCommissionPercent,
+        // The waiter's own percent at this moment; changing it later never
+        // rewrites what was earned on this order.
+        waiterPercent: await this.users.getWaiterPercent(order.waiterId),
         closedAt: new Date(),
         closedById: actor.id,
         lockedById: null,
@@ -750,12 +798,16 @@ export class OrdersService {
         lockedById: null,
         lockedAt: null,
       });
-      await this.audit.record(actor, {
-        action: AuditAction.OrderCancel,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${await this.describe(order)} отменён на сумму ${formatSum(order.total)}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
-      });
+      const title = await this.describe(order);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderCancel,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${title} отменён на сумму ${formatSum(order.total)}. Причина: ${dto.reason}${returnToStock ? '' : ' (без возврата на склад)'}`,
+        })),
+      );
       this.notify(['dashboard', 'shift']);
     });
     return this.getDetail(orderId);
@@ -776,19 +828,21 @@ export class OrdersService {
    */
   async reopen(orderId: number, dto: ReopenOrderDto, actor: AuthUser) {
     const tableBusy = new ConflictException(
-      'За этим столом уже открыт другой заказ — сначала закройте или перенесите его',
+      t(
+        'За этим столом уже открыт другой заказ — сначала закройте или перенесите его',
+      ),
     );
     await this.tx.run(async () => {
       const order = await this.orders.findByIdForUpdate(orderId);
-      if (!order) throw new NotFoundException('Заказ не найден');
+      if (!order) throw new NotFoundException(t('Заказ не найден'));
       if (
         order.status !== OrderStatus.Paid &&
         order.status !== OrderStatus.Cancelled
       ) {
         throw new ConflictException(
           order.status === OrderStatus.Open
-            ? 'Заказ уже открыт'
-            : 'Восстановить можно только оплаченный или отменённый заказ',
+            ? t('Заказ уже открыт')
+            : t('Восстановить можно только оплаченный или отменённый заказ'),
         );
       }
       this.assertCanModify(order, actor);
@@ -797,7 +851,7 @@ export class OrdersService {
       const expense = await this.orders.findExpenseLink(orderId);
       if (expense && !expense.cancelled) {
         throw new ConflictException(
-          'Заказ списан на расход — отмените расход в разделе «Расходы»',
+          t('Заказ списан на расход — отмените расход в разделе «Расходы»'),
         );
       }
       const shift = await this.shifts.requireOpenShift();
@@ -825,7 +879,10 @@ export class OrdersService {
               cashierId: actor.id,
             })),
         );
-        details = `был оплачен на ${formatSum(order.paidAmount)}, оплата сторнирована`;
+        details = inRussian(
+          () =>
+            `был оплачен на ${formatSum(order.paidAmount)}, оплата сторнирована`,
+        );
       } else {
         const lines = order.cancelledAt
           ? await this.items.findCancelledWithOrder(orderId, order.cancelledAt)
@@ -841,7 +898,10 @@ export class OrdersService {
           );
         }
         await this.items.restore(lines.map((line) => line.id));
-        details = `был отменён (${order.cancelReason ?? 'без причины'}), позиций возвращено: ${lines.length}`;
+        details = inRussian(
+          () =>
+            `был отменён (${order.cancelReason ?? 'без причины'}), позиций возвращено: ${lines.length}`,
+        );
       }
 
       try {
@@ -871,13 +931,17 @@ export class OrdersService {
         Object.assign(order, { status: OrderStatus.Open });
         await this.recalculate(order);
       }
-      await this.audit.record(actor, {
-        action: AuditAction.OrderReopen,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${await this.describe(order)} восстановлен: ${details}. Причина: ${dto.reason}`,
-        details: { from: wasPaid ? 'PAID' : 'CANCELLED' },
-      });
+      const title = await this.describe(order);
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderReopen,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${title} восстановлен: ${details}. Причина: ${dto.reason}`,
+          details: { from: wasPaid ? 'PAID' : 'CANCELLED' },
+        })),
+      );
       this.notify(['dashboard', 'shift']);
     });
     return this.getDetail(orderId);
@@ -894,14 +958,14 @@ export class OrdersService {
       this.assertCanModify(order, actor);
       this.assertNotLocked(order, actor);
       if (order.type === dto.type && dto.type !== OrderType.Table) {
-        throw new BadRequestException('Заказ уже этого типа');
+        throw new BadRequestException(t('Заказ уже этого типа'));
       }
       if (
         dto.type === OrderType.Table &&
         order.type === OrderType.Table &&
         order.tableId === dto.tableId
       ) {
-        throw new BadRequestException('Заказ уже за этим столом');
+        throw new BadRequestException(t('Заказ уже за этим столом'));
       }
       const table =
         dto.type === OrderType.Table
@@ -912,9 +976,9 @@ export class OrdersService {
       const phone = dto.customerPhone ?? order.customerPhone;
       const address = dto.deliveryAddress ?? order.deliveryAddress;
       if (isDelivery && !phone)
-        throw new BadRequestException('Укажите телефон клиента');
+        throw new BadRequestException(t('Укажите телефон клиента'));
       if (isDelivery && !address)
-        throw new BadRequestException('Укажите адрес доставки');
+        throw new BadRequestException(t('Укажите адрес доставки'));
 
       const settings = await this.settings.get();
       const servicePercent = serviceChargePercent(dto.type, table, settings);
@@ -935,19 +999,24 @@ export class OrdersService {
         await this.orders.update(orderId, patch);
       } catch (error) {
         if (isUniqueViolation(error, 'uq_orders_open_table')) {
-          throw new ConflictException('За этим столом уже открыт другой заказ');
+          throw new ConflictException(
+            t('За этим столом уже открыт другой заказ'),
+          );
         }
         throw error;
       }
       Object.assign(order, patch);
       if (table) await this.tableDrafts.clear(table.id);
       await this.recalculate(order, { resetPrecheck: true });
-      await this.audit.record(actor, {
-        action: AuditAction.OrderType,
-        entityType: 'order',
-        entityId: orderId,
-        summary: `${before}: тип «${ORDER_TYPE_LABELS[fromType]}» → «${ORDER_TYPE_LABELS[dto.type]}»${table ? ` («${table.name}»)` : ''}`,
-      });
+      await this.audit.record(
+        actor,
+        inRussian(() => ({
+          action: AuditAction.OrderType,
+          entityType: 'order',
+          entityId: orderId,
+          summary: `${before}: тип «${ORDER_TYPE_LABELS[fromType]}» → «${ORDER_TYPE_LABELS[dto.type]}»${table ? ` («${table.name}»)` : ''}`,
+        })),
+      );
       this.notify();
     });
     return this.getDetail(orderId);
@@ -967,16 +1036,20 @@ export class OrdersService {
         if (!dto.force) throw await this.lockedError(holder);
         if (!hasPermission(actor, Permission.TablesUnlock)) {
           throw new ForbiddenException(
-            'Недостаточно прав, чтобы снять блокировку стола',
+            t('Недостаточно прав, чтобы снять блокировку стола'),
           );
         }
         const name = (await this.users.getFullName(holder)) ?? '—';
-        await this.audit.record(actor, {
-          action: AuditAction.OrderUnlock,
-          entityType: 'order',
-          entityId: orderId,
-          summary: `${await this.describe(order)}: снята блокировка, заказ редактировал(а) ${name}`,
-        });
+        const title = await this.describe(order);
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.OrderUnlock,
+            entityType: 'order',
+            entityId: orderId,
+            summary: `${title}: снята блокировка, заказ редактировал(а) ${name}`,
+          })),
+        );
       }
       const changed = order.lockedById !== actor.id || !this.isLive(order);
       const lockedAt = new Date();
@@ -1056,7 +1129,7 @@ export class OrdersService {
     this.assertNotLocked(order, actor);
     const shift = await this.shifts.requireOpenShift();
     if ((await this.items.countActive(orderId)) === 0) {
-      throw new ConflictException('В заказе нет позиций');
+      throw new ConflictException(t('В заказе нет позиций'));
     }
     if (order.servicePercent !== 0) {
       order.servicePercent = 0;
@@ -1064,7 +1137,7 @@ export class OrdersService {
     }
     await this.recalculate(order);
     if (compare(order.total, 0) <= 0) {
-      throw new ConflictException('Сумма расхода должна быть больше нуля');
+      throw new ConflictException(t('Сумма расхода должна быть больше нуля'));
     }
     const closing: Partial<Order> = {
       closedAt: new Date(),
@@ -1076,7 +1149,7 @@ export class OrdersService {
     };
     if (kind === ExpenseKind.Owner) {
       if (cashMethodId === null) {
-        throw new ConflictException('Не выбран способ оплаты «Наличные»');
+        throw new ConflictException(t('Не выбран способ оплаты «Наличные»'));
       }
       await this.payments.insertMany([
         {
@@ -1121,13 +1194,13 @@ export class OrdersService {
     actor: AuthUser,
   ) {
     const order = await this.orders.findByIdForUpdate(orderId);
-    if (!order) throw new NotFoundException('Заказ не найден');
+    if (!order) throw new NotFoundException(t('Заказ не найден'));
     if (
       order.status !== OrderStatus.Expense &&
       order.status !== OrderStatus.Paid
     ) {
       throw new ConflictException(
-        `Заказ #${order.number} уже не числится расходом`,
+        t('Заказ #{number} уже не числится расходом', { number: order.number }),
       );
     }
     const shift = await this.shifts.requireOpenShift();
@@ -1190,17 +1263,23 @@ export class OrdersService {
     );
     const prepared = lines.map((line) => {
       const dish = dishes.get(line.dishId);
-      if (!dish) throw new BadRequestException('Блюдо не найдено');
+      if (!dish) throw new BadRequestException(t('Блюдо не найдено'));
       if (!dish.isActive || !dish.category.isActive) {
-        throw new ConflictException(`«${dish.name}» больше нет в меню`);
+        throw new ConflictException(
+          t('«{name}» больше нет в меню', { name: dish.name }),
+        );
       }
       if (!dish.isAvailable) {
-        throw new ConflictException(`«${dish.name}» сейчас нет в наличии`);
+        throw new ConflictException(
+          t('«{name}» сейчас нет в наличии', { name: dish.name }),
+        );
       }
       const quantity = qty(line.quantity);
       if (!FRACTIONAL_DISH_UNITS.includes(dish.unit) && !isWhole(quantity)) {
         throw new BadRequestException(
-          `«${dish.name}» продаётся поштучно — укажите целое количество`,
+          t('«{name}» продаётся поштучно — укажите целое количество', {
+            name: dish.name,
+          }),
         );
       }
       return {
@@ -1264,16 +1343,18 @@ export class OrdersService {
 
   private async lockOpenOrder(id: number): Promise<Order> {
     const order = await this.orders.findByIdForUpdate(id);
-    if (!order) throw new NotFoundException('Заказ не найден');
+    if (!order) throw new NotFoundException(t('Заказ не найден'));
     if (order.status === OrderStatus.Paid)
-      throw new ConflictException('Заказ уже оплачен');
+      throw new ConflictException(t('Заказ уже оплачен'));
     if (order.status === OrderStatus.Cancelled)
-      throw new ConflictException('Заказ отменён');
+      throw new ConflictException(t('Заказ отменён'));
     if (order.status === OrderStatus.Expense)
-      throw new ConflictException('Заказ списан на расход сотрудника');
+      throw new ConflictException(t('Заказ списан на расход сотрудника'));
     if (order.status === OrderStatus.Merged) {
       throw new ConflictException(
-        `Заказ объединён с заказом #${order.mergedIntoId}`,
+        t('Заказ объединён с заказом #{number}', {
+          number: order.mergedIntoId ?? '',
+        }),
       );
     }
     return order;
@@ -1293,9 +1374,12 @@ export class OrdersService {
   }
 
   private async lockedError(holderId: number) {
-    const name = (await this.users.getFullName(holderId)) ?? 'другой сотрудник';
+    const name =
+      (await this.users.getFullName(holderId)) ?? t('другой сотрудник');
     return new ConflictException({
-      message: `Стол заблокирован: заказ сейчас редактирует ${name}`,
+      message: t('Стол заблокирован: заказ сейчас редактирует {name}', {
+        name,
+      }),
       code: 'ORDER_LOCKED',
       lockedBy: { id: holderId, fullName: name },
     });
@@ -1306,21 +1390,29 @@ export class OrdersService {
     const holder = this.liveLockHolder(order, actor);
     if (holder !== null) {
       throw new ConflictException({
-        message:
+        message: t(
           'Стол заблокирован: заказ сейчас открыт у другого сотрудника. Дождитесь, пока он закончит, или снимите блокировку',
+        ),
         code: 'ORDER_LOCKED',
         lockedBy: { id: holder, fullName: null },
       });
     }
   }
 
-  /** «Заказ #412 (Стол 5)» — how an order is named in the log. */
+  /**
+   * «Заказ #412 (Стол 5)» — how an order is named in the log. Always in
+   * Russian: the log is one journal, whatever the request's language.
+   */
   private async describe(order: Order): Promise<string> {
-    if (order.tableId !== null) {
-      const table = await this.halls.getTable(order.tableId).catch(() => null);
-      if (table) return `Заказ #${order.number} («${table.name}»)`;
-    }
-    return `Заказ #${order.number} (${ORDER_TYPE_LABELS[order.type]})`;
+    const table =
+      order.tableId !== null
+        ? await this.halls.getTable(order.tableId).catch(() => null)
+        : null;
+    return inRussian(() =>
+      table
+        ? `Заказ #${order.number} («${table.name}»)`
+        : `Заказ #${order.number} (${ORDER_TYPE_LABELS[order.type]})`,
+    );
   }
 
   private lockView(order: Order) {
@@ -1339,7 +1431,8 @@ export class OrdersService {
     const ownsOrder =
       order.waiterId === actor.id ||
       (order.waiterId === null && order.createdById === actor.id);
-    if (!ownsOrder) throw new ForbiddenException('Это заказ другого официанта');
+    if (!ownsOrder)
+      throw new ForbiddenException(t('Это заказ другого официанта'));
   }
 
   private async resolveWaiter(requested: number | undefined, actor: AuthUser) {
@@ -1351,14 +1444,14 @@ export class OrdersService {
       !hasPermission(actor, Permission.OrdersManageAll)
     ) {
       throw new ForbiddenException(
-        'Недостаточно прав, чтобы назначить другого официанта',
+        t('Недостаточно прав, чтобы назначить другого официанта'),
       );
     }
     if (
       !(await this.users.isActiveWithPermission(requested, WAITER_PERMISSION))
     ) {
       throw new BadRequestException(
-        'Выбранный сотрудник не может обслуживать заказы',
+        t('Выбранный сотрудник не может обслуживать заказы'),
       );
     }
     return requested;
@@ -1379,6 +1472,9 @@ export class OrdersService {
       comment: item.comment,
       takeaway: item.takeaway,
       createdById: item.createdById,
+      // The cancelled part of a split line was added together with the rest
+      // of it: «История сервиса» groups lines by this moment.
+      createdAt: item.createdAt,
     };
   }
 
@@ -1386,7 +1482,7 @@ export class OrdersService {
     this.realtime.invalidate(['board', 'orders', 'counters', ...extra]);
   }
 
-  private toListView(order: Order, itemsCount: number) {
+  private toListView(order: Order, counts: { items: number; removed: number }) {
     return {
       id: order.id,
       number: order.number,
@@ -1416,7 +1512,9 @@ export class OrdersService {
       serviceAmount: order.serviceAmount,
       deliveryFee: order.deliveryFee,
       total: order.total,
-      itemsCount,
+      itemsCount: counts.items,
+      /** Lines taken off the order (cancelled) — a red table on the board. */
+      removedCount: counts.removed,
       precheckAt: order.precheckAt,
       precheckCount: order.precheckCount,
       reopenCount: order.reopenCount,
@@ -1433,12 +1531,14 @@ export class OrdersService {
     prints: OrderPrint[],
   ) {
     return {
-      ...this.toListView(
-        order,
-        items
+      ...this.toListView(order, {
+        items: items
           .filter((item) => item.status === OrderItemStatus.Active)
           .reduce((sum, item) => sum + item.quantity, 0),
-      ),
+        removed: items.filter(
+          (item) => item.status === OrderItemStatus.Cancelled,
+        ).length,
+      }),
       discountType: order.discountType,
       discountValue: order.discountValue,
       servicePercent: order.servicePercent,

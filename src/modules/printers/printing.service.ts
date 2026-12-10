@@ -8,6 +8,7 @@ import {
 import { createConnection } from 'node:net';
 import sharp from 'sharp';
 import { PrinterConnection } from '../../common/constants/enums';
+import { t } from '../../common/i18n/t';
 import { PAPER_DOTS, rasterJob, toRaster, type RasterPage } from './escpos';
 import { PrintersService } from './printers.service';
 
@@ -42,18 +43,22 @@ export class PrintingService {
     const printer = await this.printers.getById(printerId);
     if (!printer.isActive) {
       throw new ConflictException(
-        `Принтер «${printer.name}» находится в архиве`,
+        t('Принтер «{name}» находится в архиве', { name: printer.name }),
       );
     }
     if (printer.connection === PrinterConnection.Usb || !printer.host) {
       throw new ConflictException(
-        `«${printer.name}» подключён по USB — он печатает через браузер терминала`,
+        t('«{name}» подключён по USB — он печатает через браузер терминала', {
+          name: printer.name,
+        }),
       );
     }
-    if (!files.length) throw new BadRequestException('Нет страниц для печати');
+    if (!files.length) {
+      throw new BadRequestException(t('Нет страниц для печати'));
+    }
     if (files.some((file) => file.mimetype !== 'image/png')) {
       throw new BadRequestException(
-        'Страницы печати принимаются в формате PNG',
+        t('Страницы печати принимаются в формате PNG'),
       );
     }
 
@@ -79,7 +84,7 @@ export class PrintingService {
         .toBuffer({ resolveWithObject: true });
       return toRaster(data, info.width, info.height, info.channels);
     } catch {
-      throw new BadRequestException('Не удалось прочитать страницу печати');
+      throw new BadRequestException(t('Не удалось прочитать страницу печати'));
     }
   }
 
@@ -105,31 +110,62 @@ export class PrintingService {
     return new Promise((resolve, reject) => {
       let settled = false;
       const socket = createConnection({ host, port });
-      const finish = (error?: string) => {
+      const where = { name, address: `${host}:${port}` };
+      /** `log` goes to the server log (Russian), `message` to the person. */
+      const finish = (failure?: { log: string; message: string }) => {
         if (settled) return;
         settled = true;
         socket.destroy();
-        if (!error) return resolve();
-        this.logger.warn(`Печать на «${name}» (${host}:${port}): ${error}`);
-        reject(
-          new ServiceUnavailableException(
-            `Принтер «${name}» (${host}:${port}) ${error}. Проверьте, что он включён и подключён к сети.`,
-          ),
+        if (!failure) return resolve();
+        this.logger.warn(
+          `Печать на «${name}» (${where.address}): ${failure.log}`,
         );
+        const hint = t('Проверьте, что он включён и подключён к сети.');
+        reject(new ServiceUnavailableException(`${failure.message} ${hint}`));
       };
-      socket.setTimeout(CONNECT_TIMEOUT_MS, () => finish('не отвечает'));
-      socket.on('error', (error: NodeJS.ErrnoException) =>
+      socket.setTimeout(CONNECT_TIMEOUT_MS, () =>
+        finish({
+          log: 'не отвечает', // i18n-ignore — server log
+          message: t('Принтер «{name}» ({address}) не отвечает.', where),
+        }),
+      );
+      socket.on('error', (error: NodeJS.ErrnoException) => {
+        const code = error.code ?? error.message;
         finish(
           error.code === 'ECONNREFUSED'
-            ? 'отклонил подключение'
+            ? {
+                log: 'отклонил подключение', // i18n-ignore — server log
+                message: t(
+                  'Принтер «{name}» ({address}) отклонил подключение.',
+                  where,
+                ),
+              }
             : error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH'
-              ? 'недоступен в сети'
-              : `недоступен (${error.code ?? error.message})`,
-        ),
-      );
+              ? {
+                  log: 'недоступен в сети', // i18n-ignore — server log
+                  message: t(
+                    'Принтер «{name}» ({address}) недоступен в сети.',
+                    where,
+                  ),
+                }
+              : {
+                  log: `недоступен (${code})`, // i18n-ignore — server log
+                  message: t(
+                    'Принтер «{name}» ({address}) недоступен ({code}).',
+                    { ...where, code },
+                  ),
+                },
+        );
+      });
       socket.once('connect', () => {
         socket.setTimeout(SEND_TIMEOUT_MS, () =>
-          finish('не успел принять задание'),
+          finish({
+            log: 'не успел принять задание', // i18n-ignore — server log
+            message: t(
+              'Принтер «{name}» ({address}) не успел принять задание.',
+              where,
+            ),
+          }),
         );
         socket.end(payload, () => finish());
       });

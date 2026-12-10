@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrinterConnection } from '../../common/constants/enums';
+import { inRussian, t } from '../../common/i18n/t';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import type {
@@ -57,7 +58,7 @@ export class PrintersService {
 
   async getById(id: number): Promise<Printer> {
     const printer = await this.printers.findById(id);
-    if (!printer) throw new NotFoundException('Принтер не найден');
+    if (!printer) throw new NotFoundException(t('Принтер не найден'));
     return printer;
   }
 
@@ -65,7 +66,7 @@ export class PrintersService {
   async assertUsable(id: number): Promise<Printer> {
     const printer = await this.getById(id);
     if (!printer.isActive) {
-      throw new ConflictException('Выбранный принтер находится в архиве');
+      throw new ConflictException(t('Выбранный принтер находится в архиве'));
     }
     return printer;
   }
@@ -84,7 +85,7 @@ export class PrintersService {
     }
     const address = host?.trim() || null;
     if (!address) {
-      throw new BadRequestException('Укажите IP-адрес сетевого принтера');
+      throw new BadRequestException(t('Укажите IP-адрес сетевого принтера'));
     }
     return { connection, host: address, port: port ?? DEFAULT_PORT };
   }
@@ -92,7 +93,9 @@ export class PrintersService {
   async create(dto: CreatePrinterDto): Promise<Printer> {
     const id = await this.tx.run(async () => {
       if (await this.printers.nameExists(dto.name)) {
-        throw new ConflictException('Принтер с таким названием уже существует');
+        throw new ConflictException(
+          t('Принтер с таким названием уже существует'),
+        );
       }
       // Only one station can be the default; the index enforces it, we keep
       // the switch friendly by clearing the previous one first.
@@ -118,7 +121,9 @@ export class PrintersService {
     await this.tx.run(async () => {
       const printer = await this.getById(id);
       if (dto.name && (await this.printers.nameExists(dto.name, id))) {
-        throw new ConflictException('Принтер с таким названием уже существует');
+        throw new ConflictException(
+          t('Принтер с таким названием уже существует'),
+        );
       }
       const connection = dto.connection ?? printer.connection;
       const touchesConnection =
@@ -155,17 +160,23 @@ export class PrintersService {
       const dishes = await this.printers.countDishes(id);
       if (dishes > 0) {
         throw new ConflictException(
-          `Принтер назначен блюдам (${dishes}). Переназначьте их или архивируйте принтер`,
+          t(
+            'Принтер назначен блюдам ({count}). Переназначьте их или архивируйте принтер',
+            { count: dishes },
+          ),
         );
       }
       await this.printers.delete(id);
       if (actor) {
-        await this.audit.record(actor, {
-          action: AuditAction.RecordDelete,
-          entityType: 'printer',
-          entityId: id,
-          summary: `Удалено навсегда: принтер «${printer.name}»`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.RecordDelete,
+            entityType: 'printer',
+            entityId: id,
+            summary: `Удалено навсегда: принтер «${printer.name}»`,
+          })),
+        );
       }
     });
     this.realtime.invalidate(['printers']);

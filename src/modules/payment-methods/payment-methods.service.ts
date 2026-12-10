@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PaymentMethodType } from '../../common/constants/enums';
+import { inRussian, t } from '../../common/i18n/t';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { RealtimeService } from '../realtime/realtime.service';
 import type {
@@ -19,7 +20,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../../common/types/auth-user';
 
 const DEFAULT_METHODS: { name: string; type: PaymentMethodType }[] = [
-  { name: 'Наличные', type: PaymentMethodType.Cash },
+  { name: 'Наличные', type: PaymentMethodType.Cash }, // i18n-ignore — stored
   { name: 'Uzcard', type: PaymentMethodType.Card },
   { name: 'Humo', type: PaymentMethodType.Card },
   { name: 'Click', type: PaymentMethodType.Online },
@@ -46,7 +47,7 @@ export class PaymentMethodsService {
 
   async getById(id: number): Promise<PaymentMethod> {
     const method = await this.methods.findById(id);
-    if (!method) throw new NotFoundException('Способ оплаты не найден');
+    if (!method) throw new NotFoundException(t('Способ оплаты не найден'));
     return method;
   }
 
@@ -57,10 +58,12 @@ export class PaymentMethodsService {
     const map = new Map(found.map((method) => [method.id, method]));
     for (const id of unique) {
       const method = map.get(id);
-      if (!method) throw new BadRequestException('Способ оплаты не найден');
+      if (!method) {
+        throw new BadRequestException(t('Способ оплаты не найден'));
+      }
       if (!method.isActive) {
         throw new BadRequestException(
-          `Способ оплаты «${method.name}» в архиве`,
+          t('Способ оплаты «{name}» в архиве', { name: method.name }),
         );
       }
     }
@@ -72,7 +75,9 @@ export class PaymentMethodsService {
     const method = await this.methods.findActiveCash();
     if (!method) {
       throw new ConflictException(
-        'Нет активного способа оплаты «Наличные» — добавьте его в настройках',
+        t(
+          'Нет активного способа оплаты «Наличные» — добавьте его в настройках',
+        ),
       );
     }
     return method;
@@ -81,7 +86,7 @@ export class PaymentMethodsService {
   async create(dto: CreatePaymentMethodDto): Promise<PaymentMethod> {
     if (await this.methods.nameExists(dto.name)) {
       throw new ConflictException(
-        'Способ оплаты с таким названием уже существует',
+        t('Способ оплаты с таким названием уже существует'),
       );
     }
     const method = await this.methods.create({
@@ -101,13 +106,15 @@ export class PaymentMethodsService {
       const method = await this.getById(id);
       if (dto.name && (await this.methods.nameExists(dto.name, id))) {
         throw new ConflictException(
-          'Способ оплаты с таким названием уже существует',
+          t('Способ оплаты с таким названием уже существует'),
         );
       }
       if (dto.type !== undefined && dto.type !== method.type) {
         if ((await this.methods.countPayments(id)) > 0) {
           throw new ConflictException(
-            'Тип нельзя изменить: способом уже принимались оплаты. Создайте новый способ оплаты',
+            t(
+              'Тип нельзя изменить: способом уже принимались оплаты. Создайте новый способ оплаты',
+            ),
           );
         }
       }
@@ -117,7 +124,7 @@ export class PaymentMethodsService {
         (await this.methods.countActive()) <= 1
       ) {
         throw new ConflictException(
-          'Должен остаться хотя бы один активный способ оплаты',
+          t('Должен остаться хотя бы один активный способ оплаты'),
         );
       }
       await this.methods.update(id, {
@@ -136,22 +143,27 @@ export class PaymentMethodsService {
       const method = await this.getById(id);
       if ((await this.methods.countPayments(id)) > 0) {
         throw new ConflictException(
-          'Способом оплаты уже принимались оплаты или проводились расходы — его можно только архивировать',
+          t(
+            'Способом оплаты уже принимались оплаты или проводились расходы — его можно только архивировать',
+          ),
         );
       }
       if (method.isActive && (await this.methods.countActive()) <= 1) {
         throw new ConflictException(
-          'Должен остаться хотя бы один активный способ оплаты',
+          t('Должен остаться хотя бы один активный способ оплаты'),
         );
       }
       await this.methods.delete(id);
       if (actor) {
-        await this.audit.record(actor, {
-          action: AuditAction.RecordDelete,
-          entityType: 'payment_method',
-          entityId: id,
-          summary: `Удалено навсегда: способ оплаты «${method.name}»`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.RecordDelete,
+            entityType: 'payment_method',
+            entityId: id,
+            summary: `Удалено навсегда: способ оплаты «${method.name}»`,
+          })),
+        );
       }
     });
     this.realtime.invalidate(['payment-methods']);

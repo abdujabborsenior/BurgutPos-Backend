@@ -2,10 +2,10 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../../config/configuration';
 import { ExpenseKind } from '../../common/constants/enums';
+import { t } from '../../common/i18n/t';
 import { paginated } from '../../common/types/paginated';
 import { addDays, isDateKey, todayInTimeZone } from '../../common/utils/dates';
 import { sumMoney } from '../../common/utils/money';
-import { SettingsService } from '../settings/settings.service';
 import type {
   DashboardDateQueryDto,
   RevenueQueryDto,
@@ -19,7 +19,6 @@ export class DashboardService {
 
   constructor(
     private readonly repo: DashboardRepository,
-    private readonly settings: SettingsService,
     config: ConfigService,
   ) {
     this.timeZone = config.getOrThrow<AppConfig>('app').timezone;
@@ -57,6 +56,7 @@ export class DashboardService {
         company: byKind(ExpenseKind.Company),
         staff: byKind(ExpenseKind.Staff),
         owner: byKind(ExpenseKind.Owner),
+        salary: byKind(ExpenseKind.Salary),
       },
       pending,
       ordersCount: stats.ordersCount,
@@ -101,13 +101,9 @@ export class DashboardService {
 
   async waiters(query: DashboardDateQueryDto) {
     const date = this.resolveDate(query.date);
-    const [items, settings] = await Promise.all([
-      this.repo.waiters(date, date, this.timeZone),
-      this.settings.get(),
-    ]);
+    const items = await this.repo.waiters(date, date, this.timeZone);
     return {
       date,
-      percent: settings.waiterCommissionPercent,
       totalCommission: sumMoney(items.map((item) => item.commission)),
       items,
     };
@@ -116,9 +112,11 @@ export class DashboardService {
   private resolveDate(date: string | undefined): string {
     const today = todayInTimeZone(this.timeZone);
     if (!date) return today;
-    if (!isDateKey(date)) throw new BadRequestException('Некорректная дата');
+    if (!isDateKey(date)) {
+      throw new BadRequestException(t('Некорректная дата'));
+    }
     if (date > today)
-      throw new BadRequestException('Дата не может быть в будущем');
+      throw new BadRequestException(t('Дата не может быть в будущем'));
     return date;
   }
 }

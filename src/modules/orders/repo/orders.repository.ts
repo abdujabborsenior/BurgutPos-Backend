@@ -171,15 +171,32 @@ export class OrdersRepository extends BaseRepository<Order> {
     return Number(row?.count ?? 0);
   }
 
-  async itemCounts(orderIds: number[]): Promise<Map<number, number>> {
+  /**
+   * Per order: how much is on it (active quantity) and how many lines were
+   * taken off — the board paints a table red once anything was removed.
+   */
+  async lineCounts(
+    orderIds: number[],
+  ): Promise<Map<number, { items: number; removed: number }>> {
     if (!orderIds.length) return new Map();
-    const rows = await this.query<{ order_id: number; count: string }>(
-      `SELECT order_id, COALESCE(SUM(quantity), 0) AS count
-         FROM order_items WHERE order_id = ANY($1::int[]) AND status = 'ACTIVE'
+    const rows = await this.query<{
+      order_id: number;
+      items: string;
+      removed: string;
+    }>(
+      `SELECT order_id,
+              COALESCE(SUM(quantity) FILTER (WHERE status = 'ACTIVE'), 0) AS items,
+              COUNT(*) FILTER (WHERE status = 'CANCELLED') AS removed
+         FROM order_items WHERE order_id = ANY($1::int[])
         GROUP BY order_id`,
       [orderIds],
     );
-    return new Map(rows.map((row) => [row.order_id, Number(row.count)]));
+    return new Map(
+      rows.map((row) => [
+        row.order_id,
+        { items: Number(row.items), removed: Number(row.removed) },
+      ]),
+    );
   }
 
   async list(

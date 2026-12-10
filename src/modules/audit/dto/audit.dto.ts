@@ -6,10 +6,11 @@ import {
   DATE_OR_DATE_TIME_MESSAGE,
 } from '../../../common/utils/date-range';
 import { AUDIT_ACTIONS, type AuditAction } from '../audit.actions';
+import { tk } from '../../../common/i18n/t';
 
 export class AuditListQueryDto extends PaginationQueryDto {
   @IsOptional()
-  @IsIn(AUDIT_ACTIONS, { message: 'Некорректное событие' })
+  @IsIn(AUDIT_ACTIONS, { message: tk('Некорректное событие') })
   action?: AuditAction;
 
   @IsOptional()

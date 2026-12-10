@@ -1,6 +1,8 @@
+import { labels } from '../../common/i18n/t';
+
 /**
  * Журнал событий: what is written there. The label is what the log page
- * shows and filters by; the key is stored.
+ * shows and filters by (in the request's language); the key is stored.
  */
 export const AuditAction = {
   OrderCancel: 'order.cancel',
@@ -34,7 +36,7 @@ export const AuditAction = {
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 
-export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
+export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = labels({
   'order.cancel': 'Отмена заказа',
   'order.item_cancel': 'Отмена блюда',
   'order.discount': 'Скидка',
@@ -62,7 +64,7 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   'role.delete': 'Удаление роли',
   'settings.update': 'Изменение настроек',
   'record.delete': 'Удаление навсегда',
-};
+});
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS) as AuditAction[];
 

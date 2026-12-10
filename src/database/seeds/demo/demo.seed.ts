@@ -145,7 +145,6 @@ async function seedCatalogue(ctx: Context, since: Date): Promise<void> {
       receiptFooter: 'Спасибо за визит! Ждём вас снова.',
       serviceChargePercent: 10,
       serviceChargeOrderTypes: [OrderType.Table],
-      waiterCommissionPercent: 6,
     },
     owner,
   );
@@ -253,6 +252,10 @@ async function seedCatalogue(ctx: Context, since: Date): Promise<void> {
         password: STAFF_PASSWORD,
         phone: member.phone,
         roleId: role.id,
+        ...member.pay,
+        // The pay ledger opens a week ago: the meals and the waiters' shares
+        // since then wait for the first payout.
+        paySince: addDays(todayInTimeZone(ctx.timeZone), -6),
       },
       owner,
     );

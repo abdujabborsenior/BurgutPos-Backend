@@ -1,6 +1,7 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
+import { t } from '../../common/i18n/t';
 import { HealthRepository } from './repo/health.repository';
 
 @ApiTags('Health')
@@ -14,7 +15,7 @@ export class HealthController {
     try {
       await this.health.ping();
     } catch {
-      throw new ServiceUnavailableException('База данных недоступна');
+      throw new ServiceUnavailableException(t('База данных недоступна'));
     }
     return { status: 'ok', time: new Date().toISOString() };
   }

@@ -28,6 +28,7 @@ import {
   Trim,
 } from '../../../common/decorators/transform.decorators';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 import {
   DATE_OR_DATE_TIME,
   DATE_OR_DATE_TIME_MESSAGE,
@@ -42,9 +43,14 @@ const QuantityField = () => (target: object, key: string) => {
   Type(() => Number)(target, key);
   IsNumber(
     { maxDecimalPlaces: 3 },
-    { message: 'Количество должно быть числом (до 3 знаков после запятой)' },
+    {
+      message: tk('Количество должно быть числом (до 3 знаков после запятой)'),
+    },
   )(target, key);
-  Max(MAX_STOCK_QTY, { message: 'Слишком большое количество' })(target, key);
+  Max(MAX_STOCK_QTY, { message: tk('Слишком большое количество') })(
+    target,
+    key,
+  );
 };
 
 export class BalanceQueryDto extends PaginationQueryDto {
@@ -70,32 +76,32 @@ export class SetTrackingDto {
 }
 
 export class TransferDto {
-  @IsEnum(StockLocation, { message: 'Укажите, откуда переместить' })
+  @IsEnum(StockLocation, { message: tk('Укажите, откуда переместить') })
   from: StockLocation;
 
   @QuantityField()
-  @Min(0.001, { message: 'Количество должно быть больше нуля' })
+  @Min(0.001, { message: tk('Количество должно быть больше нуля') })
   quantity: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class DishWriteOffDto {
-  @IsEnum(StockLocation, { message: 'Укажите, откуда списать' })
+  @IsEnum(StockLocation, { message: tk('Укажите, откуда списать') })
   location: StockLocation;
 
   @QuantityField()
-  @Min(0.001, { message: 'Количество должно быть больше нуля' })
+  @Min(0.001, { message: tk('Количество должно быть больше нуля') })
   quantity: number;
 
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите причину списания' })
-  @MaxLength(500, { message: 'Причина — не более 500 символов' })
+  @IsNotEmpty({ message: tk('Укажите причину списания') })
+  @MaxLength(500, { message: tk('Причина — не более 500 символов') })
   reason: string;
 }
 
@@ -111,108 +117,108 @@ export class DishAdjustDto {
    * an absolute number computed in the browser would silently undo those sales.
    */
   @IsOptional()
-  @IsIn(STOCK_ADJUST_MODES, { message: 'Некорректное действие с остатком' })
+  @IsIn(STOCK_ADJUST_MODES, { message: tk('Некорректное действие с остатком') })
   mode: StockAdjustMode = 'set';
 
   /** Omitted — the on-sale quantity is left alone. */
   @IsOptional()
   @QuantityField()
-  @Min(0, { message: 'Остаток не может быть отрицательным' })
+  @Min(0, { message: tk('Остаток не может быть отрицательным') })
   saleQty?: number;
 
   /** Omitted — the warehouse quantity is left alone. */
   @IsOptional()
   @QuantityField()
-  @Min(0, { message: 'Остаток не может быть отрицательным' })
+  @Min(0, { message: tk('Остаток не может быть отрицательным') })
   warehouseQty?: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class IngredientWriteOffDto {
   @QuantityField()
-  @Min(0.001, { message: 'Количество должно быть больше нуля' })
+  @Min(0.001, { message: tk('Количество должно быть больше нуля') })
   quantity: number;
 
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите причину списания' })
-  @MaxLength(500, { message: 'Причина — не более 500 символов' })
+  @IsNotEmpty({ message: tk('Укажите причину списания') })
+  @MaxLength(500, { message: tk('Причина — не более 500 символов') })
   reason: string;
 }
 
 export class IngredientAdjustDto {
   @QuantityField()
-  @Min(0, { message: 'Остаток не может быть отрицательным' })
+  @Min(0, { message: tk('Остаток не может быть отрицательным') })
   quantity: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class ReceiptLineDto {
-  @IsEnum(StockItemType, { message: 'Укажите тип позиции' })
+  @IsEnum(StockItemType, { message: tk('Укажите тип позиции') })
   itemType: StockItemType;
 
   @ValidateIf((line: ReceiptLineDto) => line.itemType === StockItemType.Dish)
   @Type(() => Number)
-  @IsInt({ message: 'Выберите позицию' })
-  @Min(1, { message: 'Выберите позицию' })
+  @IsInt({ message: tk('Выберите позицию') })
+  @Min(1, { message: tk('Выберите позицию') })
   dishId?: number;
 
   @ValidateIf(
     (line: ReceiptLineDto) => line.itemType === StockItemType.Ingredient,
   )
   @Type(() => Number)
-  @IsInt({ message: 'Выберите ингредиент' })
-  @Min(1, { message: 'Выберите ингредиент' })
+  @IsInt({ message: tk('Выберите ингредиент') })
+  @Min(1, { message: tk('Выберите ингредиент') })
   ingredientId?: number;
 
   @IsOptional()
-  @IsEnum(StockLocation, { message: 'Некорректное место хранения' })
+  @IsEnum(StockLocation, { message: tk('Некорректное место хранения') })
   location?: StockLocation;
 
   @QuantityField()
-  @Min(0.001, { message: 'Количество должно быть больше нуля' })
+  @Min(0.001, { message: tk('Количество должно быть больше нуля') })
   quantity: number;
 
   @Type(() => Number)
   @IsNumber(
     { maxDecimalPlaces: 2 },
-    { message: 'Цена закупки должна быть числом' },
+    { message: tk('Цена закупки должна быть числом') },
   )
-  @Min(0, { message: 'Цена закупки не может быть отрицательной' })
-  @Max(MAX_PRICE, { message: 'Слишком большая цена' })
+  @Min(0, { message: tk('Цена закупки не может быть отрицательной') })
+  @Max(MAX_PRICE, { message: tk('Слишком большая цена') })
   purchasePrice: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber(
     { maxDecimalPlaces: 2 },
-    { message: 'Цена продажи должна быть числом' },
+    { message: tk('Цена продажи должна быть числом') },
   )
-  @Min(0, { message: 'Цена продажи не может быть отрицательной' })
-  @Max(MAX_PRICE, { message: 'Слишком большая цена' })
+  @Min(0, { message: tk('Цена продажи не может быть отрицательной') })
+  @Max(MAX_PRICE, { message: tk('Слишком большая цена') })
   salePrice?: number | null;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class CreateReceiptsDto {
   @IsArray()
-  @ArrayMinSize(1, { message: 'Добавьте хотя бы одну позицию' })
-  @ArrayMaxSize(50, { message: 'Не более 50 позиций за раз' })
+  @ArrayMinSize(1, { message: tk('Добавьте хотя бы одну позицию') })
+  @ArrayMaxSize(50, { message: tk('Не более 50 позиций за раз') })
   @ValidateNested({ each: true })
   @Type(() => ReceiptLineDto)
   items: ReceiptLineDto[];
@@ -220,7 +226,7 @@ export class CreateReceiptsDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
@@ -228,7 +234,7 @@ export class ArchiveReceiptDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Причина — не более 500 символов' })
+  @MaxLength(500, { message: tk('Причина — не более 500 символов') })
   reason?: string;
 }
 

@@ -119,6 +119,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       superadmin: {
         login: env.SUPERADMIN_LOGIN ?? '',
         password: env.SUPERADMIN_PASSWORD ?? '',
+        // i18n-ignore — developer-facing default (the superadmin's name)
         fullName: env.SUPERADMIN_NAME || 'Суперадмин',
       },
     },

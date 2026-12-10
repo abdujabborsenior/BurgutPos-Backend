@@ -17,6 +17,7 @@ import {
   type ArchiveStatus,
   PaginationQueryDto,
 } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 import type { TableSortKey } from '../repo/tables.repository';
 
 export class HallListQueryDto {
@@ -28,21 +29,24 @@ export class HallListQueryDto {
 export class CreateHallDto {
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название зала' })
-  @MaxLength(100, { message: 'Название зала — не более 100 символов' })
+  @IsNotEmpty({ message: tk('Укажите название зала') })
+  @MaxLength(100, { message: tk('Название зала — не более 100 символов') })
   name: string;
 
   /** Empty (null) means "as in the settings"; a number overrides it. */
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Процент должен быть числом' })
-  @Min(0, { message: 'Процент не может быть отрицательным' })
-  @Max(100, { message: 'Процент не может быть больше 100' })
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: tk('Процент должен быть числом') },
+  )
+  @Min(0, { message: tk('Процент не может быть отрицательным') })
+  @Max(100, { message: tk('Процент не может быть больше 100') })
   servicePercent?: number | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
   @Min(0)
   @Max(100000)
   sortOrder?: number;
@@ -52,21 +56,24 @@ export class UpdateHallDto {
   /** Empty (null) means "as in the settings"; a number overrides it. */
   @IsOptional()
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Процент должен быть числом' })
-  @Min(0, { message: 'Процент не может быть отрицательным' })
-  @Max(100, { message: 'Процент не может быть больше 100' })
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: tk('Процент должен быть числом') },
+  )
+  @Min(0, { message: tk('Процент не может быть отрицательным') })
+  @Max(100, { message: tk('Процент не может быть больше 100') })
   servicePercent?: number | null;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название зала' })
-  @MaxLength(100, { message: 'Название зала — не более 100 символов' })
+  @IsNotEmpty({ message: tk('Укажите название зала') })
+  @MaxLength(100, { message: tk('Название зала — не более 100 символов') })
   name?: string;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
   @Min(0)
   @Max(100000)
   sortOrder?: number;
@@ -94,26 +101,26 @@ export class TableListQueryDto extends PaginationQueryDto {
 
 export class CreateTableDto {
   @Type(() => Number)
-  @IsInt({ message: 'Выберите зал' })
-  @Min(1, { message: 'Выберите зал' })
+  @IsInt({ message: tk('Выберите зал') })
+  @Min(1, { message: tk('Выберите зал') })
   hallId: number;
 
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название стола' })
-  @MaxLength(60, { message: 'Название стола — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название стола') })
+  @MaxLength(60, { message: tk('Название стола — не более 60 символов') })
   name: string;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Количество мест должно быть целым числом' })
-  @Min(1, { message: 'Мест должно быть не меньше 1' })
-  @Max(100, { message: 'Мест должно быть не больше 100' })
+  @IsInt({ message: tk('Количество мест должно быть целым числом') })
+  @Min(1, { message: tk('Мест должно быть не меньше 1') })
+  @Max(100, { message: tk('Мест должно быть не больше 100') })
   seats?: number | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
   @Min(0)
   @Max(100000)
   sortOrder?: number;
@@ -121,25 +128,25 @@ export class CreateTableDto {
 
 export class BulkCreateTablesDto {
   @Type(() => Number)
-  @IsInt({ message: 'Выберите зал' })
-  @Min(1, { message: 'Выберите зал' })
+  @IsInt({ message: tk('Выберите зал') })
+  @Min(1, { message: tk('Выберите зал') })
   hallId: number;
 
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите префикс названия' })
-  @MaxLength(50, { message: 'Префикс — не более 50 символов' })
+  @IsNotEmpty({ message: tk('Укажите префикс названия') })
+  @MaxLength(50, { message: tk('Префикс — не более 50 символов') })
   prefix: string;
 
   @Type(() => Number)
   @IsInt()
-  @Min(1, { message: 'Начальный номер — не меньше 1' })
+  @Min(1, { message: tk('Начальный номер — не меньше 1') })
   @Max(9999)
   from: number;
 
   @Type(() => Number)
   @IsInt()
-  @Min(1, { message: 'Конечный номер — не меньше 1' })
+  @Min(1, { message: tk('Конечный номер — не меньше 1') })
   @Max(9999)
   to: number;
 
@@ -154,27 +161,27 @@ export class BulkCreateTablesDto {
 export class UpdateTableDto {
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Выберите зал' })
-  @Min(1, { message: 'Выберите зал' })
+  @IsInt({ message: tk('Выберите зал') })
+  @Min(1, { message: tk('Выберите зал') })
   hallId?: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название стола' })
-  @MaxLength(60, { message: 'Название стола — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название стола') })
+  @MaxLength(60, { message: tk('Название стола — не более 60 символов') })
   name?: string;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Количество мест должно быть целым числом' })
-  @Min(1, { message: 'Мест должно быть не меньше 1' })
-  @Max(100, { message: 'Мест должно быть не больше 100' })
+  @IsInt({ message: tk('Количество мест должно быть целым числом') })
+  @Min(1, { message: tk('Мест должно быть не меньше 1') })
+  @Max(100, { message: tk('Мест должно быть не больше 100') })
   seats?: number | null;
 
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: 'Порядок должен быть целым числом' })
+  @IsInt({ message: tk('Порядок должен быть целым числом') })
   @Min(0)
   @Max(100000)
   sortOrder?: number;

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { t, tk } from '../i18n/t';
 import { isDateKey, todayInTimeZone } from './dates';
 
 /**
@@ -6,8 +7,9 @@ import { isDateKey, todayInTimeZone } from './dates';
  * of the business time zone ("2026-11-11T08:30"; seconds are ignored).
  */
 export const DATE_OR_DATE_TIME = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
-export const DATE_OR_DATE_TIME_MESSAGE =
-  'Дата должна быть в формате ГГГГ-ММ-ДД или ГГГГ-ММ-ДДTЧЧ:ММ';
+export const DATE_OR_DATE_TIME_MESSAGE = tk(
+  'Дата должна быть в формате ГГГГ-ММ-ДД или ГГГГ-ММ-ДДTЧЧ:ММ',
+);
 
 const BOUND_RE = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2})(?::\d{2})?)?$/;
 const MINUTE_MS = 60_000;
@@ -32,10 +34,14 @@ export interface ResolvedRange {
  * value is never an instant — PostgreSQL converts it with `AT TIME ZONE`.
  * A bare day starts at 00:00 or, as an end bound, covers it up to 23:59.
  */
-function toMinutes(value: string, edge: 'start' | 'end', label: string) {
+function toMinutes(value: string, edge: 'start' | 'end') {
   const match = BOUND_RE.exec(value);
   if (!match || !isDateKey(match[1])) {
-    throw new BadRequestException(`Некорректная дата ${label}`);
+    throw new BadRequestException(
+      edge === 'start'
+        ? t('Некорректная дата начала')
+        : t('Некорректная дата окончания'),
+    );
   }
   const [year, month, day] = match[1].split('-').map(Number);
   let hours = edge === 'start' ? 0 : 23;
@@ -44,7 +50,11 @@ function toMinutes(value: string, edge: 'start' | 'end', label: string) {
     hours = Number(match[2]);
     minutes = Number(match[3]);
     if (hours > 23 || minutes > 59) {
-      throw new BadRequestException(`Некорректное время ${label}`);
+      throw new BadRequestException(
+        edge === 'start'
+          ? t('Некорректное время начала')
+          : t('Некорректное время окончания'),
+      );
     }
   }
   return Date.UTC(year, month - 1, day, hours, minutes) / MINUTE_MS;
@@ -68,20 +78,20 @@ export function resolveDateRange(
   const start = toMinutes(
     input.from ?? (input.to ? dayOf(input.to) : today),
     'start',
-    'начала',
   );
   const end = toMinutes(
     input.to ?? (input.from ? dayOf(input.from) : today),
     'end',
-    'окончания',
   );
   if (start > end) {
     throw new BadRequestException(
-      'Дата начала не может быть позже даты окончания',
+      t('Дата начала не может быть позже даты окончания'),
     );
   }
   if (end + 1 - start > maxDays * 24 * 60) {
-    throw new BadRequestException(`Период не может превышать ${maxDays} дней`);
+    throw new BadRequestException(
+      t('Период не может превышать {days} дней', { days: maxDays }),
+    );
   }
   const from = toWallTime(start);
   const to = toWallTime(end);
@@ -100,16 +110,11 @@ export function optionalDateRange(input: { from?: string; to?: string }): {
   until?: WallTime;
 } {
   const start =
-    input.from === undefined
-      ? undefined
-      : toMinutes(input.from, 'start', 'начала');
-  const end =
-    input.to === undefined
-      ? undefined
-      : toMinutes(input.to, 'end', 'окончания');
+    input.from === undefined ? undefined : toMinutes(input.from, 'start');
+  const end = input.to === undefined ? undefined : toMinutes(input.to, 'end');
   if (start !== undefined && end !== undefined && start > end) {
     throw new BadRequestException(
-      'Дата начала не может быть позже даты окончания',
+      t('Дата начала не может быть позже даты окончания'),
     );
   }
   return {

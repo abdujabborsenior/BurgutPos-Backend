@@ -29,7 +29,8 @@
     "seed:demo:prod": "node dist/database/seeds/demo/demo.seed.js",
     "seed:demo:catch-up:prod": "node dist/database/seeds/demo/demo.seed.js --catch-up",
     "demo:clear": "ts-node -r tsconfig-paths/register src/database/seeds/demo/demo.clear.ts",
-    "demo:clear:prod": "node dist/database/seeds/demo/demo.clear.js"
+    "demo:clear:prod": "node dist/database/seeds/demo/demo.clear.js",
+    "i18n:check": "node scripts/i18n-check.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.9",

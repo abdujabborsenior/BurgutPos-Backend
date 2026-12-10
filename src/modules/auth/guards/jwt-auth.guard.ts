@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
+import { t } from '../../../common/i18n/t';
 import type { AuthUser } from '../../../common/types/auth-user';
 import { AuthService } from '../auth.service';
 
@@ -36,7 +37,7 @@ export class JwtAuthGuard implements CanActivate {
       .switchToHttp()
       .getRequest<Request & { user?: AuthUser }>();
     const token = extractBearerToken(request.headers.authorization);
-    if (!token) throw new UnauthorizedException('Требуется авторизация');
+    if (!token) throw new UnauthorizedException(t('Требуется авторизация'));
     request.user = await this.auth.authenticate(token);
     return true;
   }

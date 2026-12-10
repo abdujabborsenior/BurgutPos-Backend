@@ -11,6 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Cron } from '@nestjs/schedule';
 import type { AuthConfig } from '../../config/configuration';
 import { AppEvent, type UserAccessRevokedEvent } from '../../common/events';
+import { t, tk } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import {
   hashPassword,
@@ -57,7 +58,8 @@ interface AccessPayload {
   sid: string;
 }
 
-const UNAUTHORIZED = 'Сессия истекла. Войдите снова';
+/** A tk() key: the exception filter translates it. */
+const UNAUTHORIZED = tk('Сессия истекла. Войдите снова');
 
 @Injectable()
 export class AuthService {
@@ -80,7 +82,7 @@ export class AuthService {
       ? await verifyPassword(dto.password, user.passwordHash)
       : await verifyAgainstDummy(dto.password);
     if (!user || !valid) {
-      throw new UnauthorizedException('Неверный логин или пароль');
+      throw new UnauthorizedException(t('Неверный логин или пароль'));
     }
     this.assertCanSignIn(user);
 
@@ -201,7 +203,7 @@ export class AuthService {
   ): Promise<void> {
     if (authUser.isSuperadmin) {
       throw new BadRequestException(
-        'Пароль суперадмина задаётся в файле окружения (.env)',
+        t('Пароль суперадмина задаётся в файле окружения (.env)'),
       );
     }
     const user = await this.users.findForLogin(authUser.login);
@@ -209,11 +211,11 @@ export class AuthService {
       !user ||
       !(await verifyPassword(dto.currentPassword, user.passwordHash))
     ) {
-      throw new BadRequestException('Текущий пароль указан неверно');
+      throw new BadRequestException(t('Текущий пароль указан неверно'));
     }
     if (dto.currentPassword === dto.newPassword) {
       throw new BadRequestException(
-        'Новый пароль должен отличаться от текущего',
+        t('Новый пароль должен отличаться от текущего'),
       );
     }
     await this.users.setPasswordHash(
@@ -242,12 +244,12 @@ export class AuthService {
   private assertCanSignIn(user: User): void {
     if (!user.isActive) {
       throw new ForbiddenException(
-        'Учётная запись отключена. Обратитесь к администратору',
+        t('Учётная запись отключена. Обратитесь к администратору'),
       );
     }
     if (!user.isSuperadmin && !user.roleId) {
       throw new ForbiddenException(
-        'Сотруднику не назначена роль. Обратитесь к администратору',
+        t('Сотруднику не назначена роль. Обратитесь к администратору'),
       );
     }
   }

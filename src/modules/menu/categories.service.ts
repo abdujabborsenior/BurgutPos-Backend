@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { TransactionService } from '../../database/transaction/transaction.service';
@@ -56,7 +57,7 @@ export class CategoriesService {
 
   async getById(id: number): Promise<DishCategory> {
     const category = await this.categories.findById(id);
-    if (!category) throw new NotFoundException('Категория не найдена');
+    if (!category) throw new NotFoundException(t('Категория не найдена'));
     return category;
   }
 
@@ -65,7 +66,7 @@ export class CategoriesService {
     const category = await this.getById(id);
     if (!category.isActive) {
       throw new ConflictException(
-        `Категория «${category.name}» находится в архиве`,
+        t('Категория «{name}» находится в архиве', { name: category.name }),
       );
     }
     return category;
@@ -73,7 +74,9 @@ export class CategoriesService {
 
   async create(dto: CreateCategoryDto, actor: AuthUser) {
     if (await this.categories.nameExists(dto.name)) {
-      throw new ConflictException('Категория с таким названием уже существует');
+      throw new ConflictException(
+        t('Категория с таким названием уже существует'),
+      );
     }
     const category = await this.categories.create({
       name: dto.name,
@@ -90,7 +93,9 @@ export class CategoriesService {
   async update(id: number, dto: UpdateCategoryDto) {
     await this.getById(id);
     if (dto.name && (await this.categories.nameExists(dto.name, id))) {
-      throw new ConflictException('Категория с таким названием уже существует');
+      throw new ConflictException(
+        t('Категория с таким названием уже существует'),
+      );
     }
     await this.categories.update(id, {
       ...(dto.name !== undefined ? { name: dto.name } : {}),
@@ -116,17 +121,23 @@ export class CategoriesService {
       const dishes = await this.categories.countDishes(id);
       if (dishes > 0) {
         throw new ConflictException(
-          `В категории есть блюда (${dishes}). Перенесите их в другую категорию или оставьте категорию в архиве`,
+          t(
+            'В категории есть блюда ({count}). Перенесите их в другую категорию или оставьте категорию в архиве',
+            { count: dishes },
+          ),
         );
       }
       await this.categories.delete(id);
       if (actor) {
-        await this.audit.record(actor, {
-          action: AuditAction.RecordDelete,
-          entityType: 'category',
-          entityId: id,
-          summary: `Удалено навсегда: категория «${category.name}»`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.RecordDelete,
+            entityType: 'category',
+            entityId: id,
+            summary: `Удалено навсегда: категория «${category.name}»`,
+          })),
+        );
       }
     });
     this.realtime.invalidate(['menu']);

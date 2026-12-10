@@ -78,6 +78,7 @@ export class RealtimeGateway
       );
       this.broadcastPresence();
     } catch {
+      // i18n-ignore — a socket has no request language; the web ignores it
       client.emit('auth_error', { message: 'Сессия истекла' });
       client.disconnect(true);
     }
@@ -108,6 +109,7 @@ export class RealtimeGateway
           user?.id === event.userId &&
           user.sessionId !== event.exceptSessionId
         ) {
+          // i18n-ignore — as above: a socket event, not shown by the web app
           socket.emit('auth_error', { message: 'Доступ отозван' });
           socket.disconnect(true);
         }

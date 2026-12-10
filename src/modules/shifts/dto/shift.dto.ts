@@ -17,6 +17,7 @@ import {
 } from '../../../common/constants/enums';
 import { Trim } from '../../../common/decorators/transform.decorators';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 import {
   DATE_OR_DATE_TIME,
   DATE_OR_DATE_TIME_MESSAGE,
@@ -25,46 +26,55 @@ import { MAX_PRICE } from '../../menu/dto/dish.dto';
 
 export class OpenShiftDto {
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Сумма должна быть числом' })
-  @Min(0, { message: 'Сумма не может быть отрицательной' })
-  @Max(MAX_PRICE, { message: 'Слишком большая сумма' })
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: tk('Сумма должна быть числом') },
+  )
+  @Min(0, { message: tk('Сумма не может быть отрицательной') })
+  @Max(MAX_PRICE, { message: tk('Слишком большая сумма') })
   openingCash: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class CloseShiftDto {
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Сумма должна быть числом' })
-  @Min(0, { message: 'Сумма не может быть отрицательной' })
-  @Max(MAX_PRICE, { message: 'Слишком большая сумма' })
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: tk('Сумма должна быть числом') },
+  )
+  @Min(0, { message: tk('Сумма не может быть отрицательной') })
+  @Max(MAX_PRICE, { message: tk('Слишком большая сумма') })
   closingCash: number;
 
   @IsOptional()
   @Trim()
   @IsString()
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment?: string;
 }
 
 export class CashOperationDto {
-  @IsEnum(CashOperationType, { message: 'Выберите тип операции' })
+  @IsEnum(CashOperationType, { message: tk('Выберите тип операции') })
   type: CashOperationType;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Сумма должна быть числом' })
-  @Min(0.01, { message: 'Сумма должна быть больше нуля' })
-  @Max(MAX_PRICE, { message: 'Слишком большая сумма' })
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: tk('Сумма должна быть числом') },
+  )
+  @Min(0.01, { message: tk('Сумма должна быть больше нуля') })
+  @Max(MAX_PRICE, { message: tk('Слишком большая сумма') })
   amount: number;
 
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите комментарий к операции' })
-  @MaxLength(500, { message: 'Комментарий — не более 500 символов' })
+  @IsNotEmpty({ message: tk('Укажите комментарий к операции') })
+  @MaxLength(500, { message: tk('Комментарий — не более 500 символов') })
   comment: string;
 }
 

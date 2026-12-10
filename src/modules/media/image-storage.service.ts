@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { t } from '../../common/i18n/t';
 import type { MediaConfig } from '../../config/configuration';
 import { BunnyMediaStorage } from './bunny-storage.service';
 import { LocalMediaStorage } from './local-storage.service';
@@ -39,14 +40,14 @@ export class ImageStorageService {
     file: Express.Multer.File | undefined,
     folder: 'dishes' | 'logo',
   ): Promise<string> {
-    if (!file) throw new BadRequestException('Выберите файл изображения');
+    if (!file) throw new BadRequestException(t('Выберите файл изображения'));
     if (!IMAGE_MIME_TYPES.includes(file.mimetype)) {
       throw new BadRequestException(
-        'Поддерживаются изображения JPG, PNG и WebP',
+        t('Поддерживаются изображения JPG, PNG и WebP'),
       );
     }
     if (file.size > IMAGE_MAX_BYTES) {
-      throw new BadRequestException('Размер изображения — не более 5 МБ');
+      throw new BadRequestException(t('Размер изображения — не более 5 МБ'));
     }
 
     let output: Buffer;
@@ -60,7 +61,7 @@ export class ImageStorageService {
         .toBuffer();
     } catch {
       throw new BadRequestException(
-        'Файл повреждён или не является изображением',
+        t('Файл повреждён или не является изображением'),
       );
     }
 

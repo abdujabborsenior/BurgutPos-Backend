@@ -11,6 +11,7 @@ import {
   ORDER_TYPE_LABELS,
 } from '../../common/constants/labels';
 import { DishUnit, OrderType } from '../../common/constants/enums';
+import { t, tc } from '../../common/i18n/t';
 import { paginated } from '../../common/types/paginated';
 import { resolveDateRange } from '../../common/utils/date-range';
 import {
@@ -112,7 +113,7 @@ export class ReportsService {
       };
     }
     const shift = await this.repo.shiftById(query.shiftId);
-    if (!shift) throw new NotFoundException('Смена не найдена');
+    if (!shift) throw new NotFoundException(t('Смена не найдена'));
     const minute = (value: Date) => minuteInTimeZone(value, this.timeZone);
     return {
       scope: shiftScope(shift.id),
@@ -125,13 +126,13 @@ export class ReportsService {
     };
   }
 
-  /** Rates shown in column titles ("Без 10%", "Доля 6%"). */
+  /**
+   * Rates shown in column titles ("Без 10%"). The waiter's share has no
+   * single rate: every employee has their own percent.
+   */
   private async rates() {
     const settings = await this.settings.get();
-    return {
-      service: settings.serviceChargePercent,
-      waiter: settings.waiterCommissionPercent,
-    };
+    return { service: settings.serviceChargePercent };
   }
 
   // ─────────────────────────────── Reports ───────────────────────────────
@@ -145,7 +146,7 @@ export class ReportsService {
         this.repo.paymentMethods(scope),
         this.repo.byType(scope),
         this.repo.topDishes(scope),
-        this.repo.employees(scope, rates.waiter),
+        this.repo.employees(scope),
       ]);
     const netSales = subMoney(totals.subtotal, totals.discounts);
     return {
@@ -170,6 +171,7 @@ export class ReportsService {
         .map((row) => ({
           userId: row.userId,
           fullName: row.fullName,
+          percent: row.percent,
           ordersCount: row.ordersCount,
           share: row.share,
         })),
@@ -248,10 +250,10 @@ export class ReportsService {
       from: query.from,
       to: query.to,
     });
-    const rates = await this.rates();
-    const [rows, meals] = await Promise.all([
-      this.repo.employees(scope, rates.waiter),
+    const [rows, meals, percent] = await Promise.all([
+      this.repo.employees(scope),
       this.repo.staffExpenses(scope),
+      this.repo.waiterPercent(actor.id),
     ]);
     const row = rows.find((item) => item.userId === actor.id);
     const meal = meals.get(actor.id);
@@ -267,7 +269,7 @@ export class ReportsService {
     const pending = row?.pending ?? paid;
     return {
       ...period,
-      percent: rates.waiter,
+      percent,
       canSeeEarnings,
       ordersCount: paid.ordersCount,
       revenue: paid.revenue,
@@ -293,10 +295,11 @@ export class ReportsService {
    */
   async employees(query: ReportRangeQueryDto) {
     const { scope, period } = await this.resolveScope(query);
-    const rates = await this.rates();
-    const [rows, meals] = await Promise.all([
-      this.repo.employees(scope, rates.waiter),
+    const [rates, rows, meals, percents] = await Promise.all([
+      this.rates(),
+      this.repo.employees(scope),
       this.repo.staffExpenses(scope),
+      this.repo.waiterPercents(),
     ]);
     const idle = {
       ordersCount: 0,
@@ -314,6 +317,7 @@ export class ReportsService {
           userId,
           fullName: meal.fullName,
           roleName: meal.roleName,
+          percent: percents.get(userId) ?? 0,
           ...idle,
           pending: { ...idle },
         })),
@@ -580,87 +584,98 @@ export class ReportsService {
         'UTC', // already local wall-clock time
       );
     const subtitle = period.shift
-      ? `Смена №${period.shift.id} · ${period.shift.openedBy} · ${label(period.from)} — ${label(period.to)}`
-      : `Период: ${label(period.from)} — ${label(period.to)}`;
+      ? t('Смена №{id} · {cashier} · {from} — {to}', {
+          id: period.shift.id,
+          cashier: period.shift.openedBy,
+          from: label(period.from),
+          to: label(period.to),
+        })
+      : t('Период: {from} — {to}', {
+          from: label(period.from),
+          to: label(period.to),
+        });
     const dt = (value: unknown) =>
       formatDateTimeInZone(value as Date | string | null, this.timeZone);
     const all = { ...query, page: 1, limit: EXPORT_LIMIT };
     const kinds = [
-      { header: 'Наличными', key: 'cash', kind: 'money' as const },
-      { header: 'Картой', key: 'card', kind: 'money' as const },
-      { header: 'Переводом', key: 'transfer', kind: 'money' as const },
-      { header: 'Другое', key: 'other', kind: 'money' as const },
+      { header: t('Наличными'), key: 'cash', kind: 'money' as const },
+      { header: t('Картой'), key: 'card', kind: 'money' as const },
+      { header: t('Переводом'), key: 'transfer', kind: 'money' as const },
+      { header: t('Другое'), key: 'other', kind: 'money' as const },
     ];
     let sheets: SheetSpec[];
 
     switch (kind) {
       case 'summary': {
         const data = await this.summary(query);
-        const t = data.totals;
+        const totals = data.totals;
         // A shift runs for hours, not days: the per-day sheet is a period thing.
         const byDay = period.shift
           ? []
           : await this.repo.byDay(this.range(query));
         sheets = [
           {
-            name: 'Итоговый',
-            title: 'Итоговый отчёт',
+            name: t('Итоговый'),
+            title: t('Итоговый отчёт'),
             subtitle,
             columns: [
-              { header: 'Показатель', key: 'label', width: 34 },
-              { header: 'Значение', key: 'value', width: 20, kind: 'money' },
+              { header: t('Показатель'), key: 'label', width: 34 },
+              { header: t('Значение'), key: 'value', width: 20, kind: 'money' },
             ],
             rows: [
-              { label: 'Оплачено (по способам оплаты)', value: t.collected },
-              { label: 'Ожидает оплаты', value: t.pending.amount },
-              { label: 'Выручка (оплаченные заказы)', value: t.revenue },
-              { label: 'Количество заказов', value: t.ordersCount },
-              { label: 'Средний чек', value: t.averageCheck },
-              { label: 'Гостей', value: t.guests },
-              { label: 'Сумма позиций', value: t.subtotal },
-              { label: 'Скидки', value: t.discounts },
-              { label: 'Обслуживание', value: t.service },
-              { label: 'Доставка', value: t.deliveryFees },
-              { label: 'Себестоимость', value: t.itemsCost },
-              { label: 'Валовая прибыль', value: t.grossProfit },
               {
-                label: `Доля официантов (${data.percent.waiter}%)`,
-                value: t.waiterCommission,
+                label: t('Оплачено (по способам оплаты)'),
+                value: totals.collected,
+              },
+              { label: t('Ожидает оплаты'), value: totals.pending.amount },
+              {
+                label: t('Выручка (оплаченные заказы)'),
+                value: totals.revenue,
+              },
+              { label: t('Количество заказов'), value: totals.ordersCount },
+              { label: t('Средний чек'), value: totals.averageCheck },
+              { label: t('Гостей'), value: totals.guests },
+              { label: t('Сумма позиций'), value: totals.subtotal },
+              { label: t('Скидки'), value: totals.discounts },
+              { label: t('Обслуживание'), value: totals.service },
+              { label: t('Доставка'), value: totals.deliveryFees },
+              { label: t('Себестоимость'), value: totals.itemsCost },
+              { label: t('Валовая прибыль'), value: totals.grossProfit },
+              { label: t('Доля официантов'), value: totals.waiterCommission },
+              {
+                label: t('Отменено заказов (шт.)'),
+                value: totals.cancelledOrders.count,
               },
               {
-                label: 'Отменено заказов (шт.)',
-                value: t.cancelledOrders.count,
+                label: t('Отменено заказов (сумма)'),
+                value: totals.cancelledOrders.amount,
               },
               {
-                label: 'Отменено заказов (сумма)',
-                value: t.cancelledOrders.amount,
-              },
-              {
-                label: 'Отменено позиций (сумма)',
-                value: t.cancelledItems.amount,
+                label: t('Отменено позиций (сумма)'),
+                value: totals.cancelledItems.amount,
               },
             ],
           },
           {
-            name: 'Способы оплаты',
-            title: 'Способы оплаты',
+            name: t('Способы оплаты'),
+            title: t('Способы оплаты'),
             subtitle,
             columns: [
-              { header: 'Способ оплаты', key: 'name', width: 26 },
-              { header: 'Заказов', key: 'ordersCount', kind: 'number' },
-              { header: 'Сумма', key: 'amount', kind: 'money', width: 18 },
+              { header: t('Способ оплаты'), key: 'name', width: 26 },
+              { header: t('Заказов'), key: 'ordersCount', kind: 'number' },
+              { header: t('Сумма'), key: 'amount', kind: 'money', width: 18 },
             ],
             rows: data.paymentMethods,
-            totals: { name: 'Итого', amount: t.collected },
+            totals: { name: t('Итого'), amount: totals.collected },
           },
           {
-            name: 'Типы заказов',
-            title: 'Типы заказов',
+            name: t('Типы заказов'),
+            title: t('Типы заказов'),
             subtitle,
             columns: [
-              { header: 'Тип', key: 'label', width: 20 },
-              { header: 'Заказов', key: 'count', kind: 'number' },
-              { header: 'Сумма', key: 'amount', kind: 'money', width: 18 },
+              { header: t('Тип'), key: 'label', width: 20 },
+              { header: t('Заказов'), key: 'count', kind: 'number' },
+              { header: t('Сумма'), key: 'amount', kind: 'money', width: 18 },
             ],
             rows: [
               ...data.byType.map((row) => ({
@@ -668,21 +683,26 @@ export class ReportsService {
                 label: ORDER_TYPE_LABELS[row.type],
               })),
               {
-                label: 'Отменено',
-                count: t.cancelledOrders.count,
-                amount: t.cancelledOrders.amount,
+                label: t('Отменено'),
+                count: totals.cancelledOrders.count,
+                amount: totals.cancelledOrders.amount,
               },
             ],
           },
           {
-            name: 'Топ блюд',
-            title: 'Топ блюд',
+            name: t('Топ блюд'),
+            title: t('Топ блюд'),
             subtitle,
             columns: [
               { header: '№', key: 'position', kind: 'number', width: 6 },
-              { header: 'Блюдо', key: 'name', width: 34 },
-              { header: 'Кол-во', key: 'quantity', kind: 'quantity' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 18 },
+              { header: t('Блюдо'), key: 'name', width: 34 },
+              { header: t('Кол-во'), key: 'quantity', kind: 'quantity' },
+              {
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 18,
+              },
             ],
             rows: data.topDishes.map((dish, index) => ({
               ...dish,
@@ -690,35 +710,36 @@ export class ReportsService {
             })),
           },
           {
-            name: 'Официанты',
-            title: `Официанты — доля ${data.percent.waiter}%`,
+            name: t('Официанты'),
+            title: t('Официанты — доля'),
             subtitle,
             columns: [
-              { header: 'Сотрудник', key: 'fullName', width: 28 },
-              { header: 'Заказов', key: 'ordersCount', kind: 'number' },
-              { header: 'Доля', key: 'share', kind: 'money', width: 18 },
+              { header: t('Сотрудник'), key: 'fullName', width: 28 },
+              { header: t('Процент'), key: 'percent', kind: 'percent' },
+              { header: t('Заказов'), key: 'ordersCount', kind: 'number' },
+              { header: t('Доля'), key: 'share', kind: 'money', width: 18 },
             ],
             rows: data.waiters.map((row) => ({
               ...row,
-              fullName: row.fullName ?? 'Без официанта',
+              fullName: row.fullName ?? t('Без официанта'),
             })),
-            totals: { fullName: 'Итого', share: t.waiterCommission },
+            totals: { fullName: t('Итого'), share: totals.waiterCommission },
           },
           ...(byDay.length
             ? [
                 {
-                  name: 'По дням',
-                  title: 'Выручка по дням',
+                  name: t('По дням'),
+                  title: t('Выручка по дням'),
                   subtitle,
                   columns: [
-                    { header: 'Дата', key: 'date', width: 14 },
+                    { header: t('Дата'), key: 'date', width: 14 },
                     {
-                      header: 'Заказов',
+                      header: t('Заказов'),
                       key: 'count',
                       kind: 'number' as const,
                     },
                     {
-                      header: 'Выручка',
+                      header: t('Выручка'),
                       key: 'amount',
                       kind: 'money' as const,
                       width: 18,
@@ -740,23 +761,28 @@ export class ReportsService {
         );
         sheets = [
           {
-            name: 'Заказы',
-            title: 'Отчёт по заказам',
-            subtitle: `${subtitle} · ${data.dateField === 'closedAt' ? 'по закрытию' : 'по открытию'}`,
+            name: t('Заказы'),
+            title: t('Отчёт по заказам'),
+            subtitle: `${subtitle} · ${data.dateField === 'closedAt' ? t('по закрытию') : t('по открытию')}`,
             columns: [
               { header: 'ID', key: 'id', width: 9, kind: 'number' },
-              { header: 'Номер', key: 'number', width: 9, kind: 'number' },
-              { header: 'Тип', key: 'type', width: 12 },
-              { header: 'Статус', key: 'status', width: 12 },
-              { header: 'Стол', key: 'table', width: 18 },
-              { header: 'Открыт', key: 'createdAt', width: 18 },
-              { header: 'Закрыт', key: 'closedAt', width: 18 },
-              { header: 'Официант', key: 'waiter', width: 20 },
-              { header: 'Закрыл', key: 'closedBy', width: 20 },
-              { header: 'Смена №', key: 'shiftId', width: 9, kind: 'number' },
-              { header: 'Блюд', key: 'itemsCount', kind: 'quantity' },
-              { header: 'Сумма', key: 'total', kind: 'money' },
-              { header: 'Тип оплаты', key: 'payments', width: 30 },
+              { header: t('Номер'), key: 'number', width: 9, kind: 'number' },
+              { header: t('Тип'), key: 'type', width: 12 },
+              { header: t('Статус'), key: 'status', width: 12 },
+              { header: t('Стол'), key: 'table', width: 18 },
+              { header: tc('время', 'Открыт'), key: 'createdAt', width: 18 },
+              { header: tc('время', 'Закрыт'), key: 'closedAt', width: 18 },
+              { header: t('Официант'), key: 'waiter', width: 20 },
+              { header: t('Закрыл'), key: 'closedBy', width: 20 },
+              {
+                header: t('Смена №'),
+                key: 'shiftId',
+                width: 9,
+                kind: 'number',
+              },
+              { header: t('Блюд'), key: 'itemsCount', kind: 'quantity' },
+              { header: t('Сумма'), key: 'total', kind: 'money' },
+              { header: t('Тип оплаты'), key: 'payments', width: 30 },
             ],
             rows: data.items.map((order) => ({
               ...order,
@@ -772,7 +798,7 @@ export class ReportsService {
                 .join('; '),
             })),
             totals: {
-              id: 'Итого',
+              id: t('Итого'),
               itemsCount: data.totals.itemsCount,
               total: data.totals.revenue,
             },
@@ -784,26 +810,31 @@ export class ReportsService {
         const data = await this.tables(query);
         sheets = [
           {
-            name: 'По столам',
-            title: 'Отчёт по столам',
+            name: t('По столам'),
+            title: t('Отчёт по столам'),
             subtitle,
             columns: [
-              { header: 'Стол', key: 'tableName', width: 20 },
-              { header: 'Зал', key: 'hallName', width: 26 },
-              { header: 'Заказов', key: 'ordersCount', kind: 'number' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 18 },
-              { header: 'Ожидает оплаты', key: 'pending', kind: 'money' },
-              { header: 'Средний чек', key: 'averageCheck', kind: 'money' },
-              { header: 'Гостей', key: 'guests', kind: 'number' },
+              { header: t('Стол'), key: 'tableName', width: 20 },
+              { header: t('Зал'), key: 'hallName', width: 26 },
+              { header: t('Заказов'), key: 'ordersCount', kind: 'number' },
               {
-                header: 'Среднее время, мин',
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 18,
+              },
+              { header: t('Ожидает оплаты'), key: 'pending', kind: 'money' },
+              { header: t('Средний чек'), key: 'averageCheck', kind: 'money' },
+              { header: t('Гостей'), key: 'guests', kind: 'number' },
+              {
+                header: t('Среднее время, мин'),
                 key: 'averageMinutes',
                 kind: 'number',
               },
             ],
             rows: data.items,
             totals: {
-              tableName: 'Итого',
+              tableName: t('Итого'),
               ordersCount: data.totals.ordersCount,
               revenue: data.totals.revenue,
               pending: data.totals.pending,
@@ -816,44 +847,54 @@ export class ReportsService {
       }
       case 'employees': {
         const data = await this.employees(query);
-        const { service, waiter } = data.percent;
+        const { service } = data.percent;
         sheets = [
           {
-            name: 'По сотрудникам',
-            title: 'Отчёт по сотрудникам',
+            name: t('По сотрудникам'),
+            title: t('Отчёт по сотрудникам'),
             subtitle,
             columns: [
-              { header: 'Сотрудник', key: 'fullName', width: 26 },
-              { header: 'Заказов', key: 'ordersCount', kind: 'number' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 16 },
-              { header: `Без ${service}%`, key: 'net', kind: 'money' },
+              { header: t('Сотрудник'), key: 'fullName', width: 26 },
+              { header: t('Процент'), key: 'percent', kind: 'percent' },
+              { header: t('Заказов'), key: 'ordersCount', kind: 'number' },
               {
-                header: `Без ${service}% и С собой`,
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 16,
+              },
+              {
+                header: t('Без {percent}%', { percent: service }),
+                key: 'net',
+                kind: 'money',
+              },
+              {
+                header: t('Без {percent}% и С собой', { percent: service }),
                 key: 'base',
                 kind: 'money',
                 width: 20,
               },
               {
-                header: `${service}% от базы`,
+                header: t('{percent}% от базы', { percent: service }),
                 key: 'service',
                 kind: 'money',
               },
-              { header: `Доля ${waiter}%`, key: 'share', kind: 'money' },
-              { header: 'Расход', key: 'expenses', kind: 'money' },
-              { header: 'К выплате', key: 'payout', kind: 'money' },
+              { header: t('Доля'), key: 'share', kind: 'money' },
+              { header: t('Расход'), key: 'expenses', kind: 'money' },
+              { header: t('К выплате'), key: 'payout', kind: 'money' },
               {
-                header: 'Ожидает оплаты',
+                header: t('Ожидает оплаты'),
                 key: 'pendingRevenue',
                 kind: 'money',
               },
             ],
             rows: data.items.map((item) => ({
               ...item,
-              fullName: item.fullName ?? 'Без официанта',
+              fullName: item.fullName ?? t('Без официанта'),
               pendingRevenue: item.pending.revenue,
             })),
             totals: {
-              fullName: 'Итого',
+              fullName: t('Итого'),
               ...data.totals,
               pendingRevenue: data.totals.pending.revenue,
             },
@@ -865,17 +906,22 @@ export class ReportsService {
         const data = await this.cashiers(query);
         sheets = [
           {
-            name: 'По кассирам',
-            title: 'Отчёт по кассирам',
+            name: t('По кассирам'),
+            title: t('Отчёт по кассирам'),
             subtitle,
             columns: [
-              { header: 'Кассир', key: 'fullName', width: 26 },
-              { header: 'Платежей', key: 'paymentsCount', kind: 'number' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 18 },
+              { header: t('Кассир'), key: 'fullName', width: 26 },
+              { header: t('Платежей'), key: 'paymentsCount', kind: 'number' },
+              {
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 18,
+              },
               ...kinds,
             ],
             rows: data.items,
-            totals: { fullName: 'Итого', ...data.totals },
+            totals: { fullName: t('Итого'), ...data.totals },
           },
         ];
         break;
@@ -884,35 +930,40 @@ export class ReportsService {
         const data = await this.shifts(query);
         sheets = [
           {
-            name: 'По сменам',
-            title: 'Отчёт по сменам',
+            name: t('По сменам'),
+            title: t('Отчёт по сменам'),
             subtitle,
             columns: [
-              { header: '№ смены', key: 'id', kind: 'number', width: 10 },
-              { header: 'Кассир', key: 'openedBy', width: 20 },
-              { header: 'Открыта', key: 'openedAt', width: 18 },
-              { header: 'Закрыта', key: 'closedAt', width: 18 },
-              { header: 'Статус', key: 'status', width: 12 },
-              { header: 'Платежей', key: 'paymentsCount', kind: 'number' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 18 },
-              { header: 'Ожидает оплаты', key: 'pending', kind: 'money' },
+              { header: t('№ смены'), key: 'id', kind: 'number', width: 10 },
+              { header: t('Кассир'), key: 'openedBy', width: 20 },
+              { header: tc('время', 'Открыта'), key: 'openedAt', width: 18 },
+              { header: tc('время', 'Закрыта'), key: 'closedAt', width: 18 },
+              { header: t('Статус'), key: 'status', width: 12 },
+              { header: t('Платежей'), key: 'paymentsCount', kind: 'number' },
+              {
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 18,
+              },
+              { header: t('Ожидает оплаты'), key: 'pending', kind: 'money' },
               ...kinds,
               {
-                header: 'Ожидалось в кассе',
+                header: t('Ожидалось в кассе'),
                 key: 'expectedCash',
                 kind: 'money',
                 width: 18,
               },
-              { header: 'Фактически', key: 'countedCash', kind: 'money' },
-              { header: 'Расхождение', key: 'difference', kind: 'money' },
+              { header: t('Фактически'), key: 'countedCash', kind: 'money' },
+              { header: t('Расхождение'), key: 'difference', kind: 'money' },
             ],
             rows: data.items.map((item) => ({
               ...item,
               openedAt: dt(item.openedAt),
               closedAt: dt(item.closedAt),
-              status: item.status === 'OPEN' ? 'Открыта' : 'Закрыта',
+              status: item.status === 'OPEN' ? t('Открыта') : t('Закрыта'),
             })),
-            totals: { id: 'Итого', ...data.totals },
+            totals: { id: t('Итого'), ...data.totals },
           },
         ];
         break;
@@ -921,44 +972,53 @@ export class ReportsService {
         const data = await this.dishes(all as unknown as DishesReportQueryDto);
         sheets = [
           {
-            name: 'По блюдам',
-            title: 'Отчёт по блюдам',
+            name: t('По блюдам'),
+            title: t('Отчёт по блюдам'),
             subtitle,
             columns: [
               { header: '№', key: 'position', kind: 'number', width: 6 },
-              { header: 'Блюдо', key: 'name', width: 32 },
-              { header: 'Категория', key: 'categoryName', width: 22 },
-              { header: 'Ед.', key: 'unit', width: 8 },
-              { header: 'Оплачено, кол-во', key: 'quantity', kind: 'quantity' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 16 },
+              { header: t('Блюдо'), key: 'name', width: 32 },
+              { header: t('Категория'), key: 'categoryName', width: 22 },
+              { header: t('Ед.'), key: 'unit', width: 8 },
               {
-                header: 'Ожидает, кол-во',
+                header: t('Оплачено, кол-во'),
+                key: 'quantity',
+                kind: 'quantity',
+              },
+              {
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 16,
+              },
+              {
+                header: t('Ожидает, кол-во'),
                 key: 'pendingQuantity',
                 kind: 'quantity',
               },
               {
-                header: 'Ожидает, сумма',
+                header: t('Ожидает, сумма'),
                 key: 'pendingRevenue',
                 kind: 'money',
               },
               {
-                header: 'Отменено, кол-во',
+                header: t('Отменено, кол-во'),
                 key: 'cancelledQuantity',
                 kind: 'quantity',
               },
               {
-                header: 'Отменено, сумма',
+                header: t('Отменено, сумма'),
                 key: 'cancelledAmount',
                 kind: 'money',
               },
-              { header: 'Себестоимость', key: 'cost', kind: 'money' },
-              { header: 'Прибыль', key: 'profit', kind: 'money' },
+              { header: t('Себестоимость'), key: 'cost', kind: 'money' },
+              { header: t('Прибыль'), key: 'profit', kind: 'money' },
             ],
             rows: data.items.map((item) => ({
               ...item,
               unit: DISH_UNIT_LABELS[item.unit as DishUnit] ?? item.unit,
             })),
-            totals: { name: 'Итого', ...data.totals },
+            totals: { name: t('Итого'), ...data.totals },
           },
         ];
         break;
@@ -967,20 +1027,25 @@ export class ReportsService {
         const data = await this.categoryDishes(query);
         sheets = [
           {
-            name: 'По категориям',
-            title: 'Отчёт по категориям',
+            name: t('По категориям'),
+            title: t('Отчёт по категориям'),
             subtitle,
             columns: [
-              { header: 'Категория / блюдо', key: 'name', width: 34 },
-              { header: 'Кол-во', key: 'quantity', kind: 'quantity' },
-              { header: 'Выручка', key: 'revenue', kind: 'money', width: 18 },
+              { header: t('Категория / блюдо'), key: 'name', width: 34 },
+              { header: t('Кол-во'), key: 'quantity', kind: 'quantity' },
               {
-                header: 'Ожидает, кол-во',
+                header: t('Выручка'),
+                key: 'revenue',
+                kind: 'money',
+                width: 18,
+              },
+              {
+                header: t('Ожидает, кол-во'),
                 key: 'pendingQuantity',
                 kind: 'quantity',
               },
               {
-                header: 'Ожидает, сумма',
+                header: t('Ожидает, сумма'),
                 key: 'pendingRevenue',
                 kind: 'money',
               },
@@ -993,7 +1058,7 @@ export class ReportsService {
               })),
             ]),
             totals: {
-              name: 'Итого',
+              name: t('Итого'),
               quantity: data.totals.quantity,
               revenue: data.totals.revenue,
               pendingRevenue: data.totals.pendingRevenue,
@@ -1008,28 +1073,28 @@ export class ReportsService {
         );
         sheets = [
           {
-            name: 'Отмены',
-            title: 'Отчёт по отменам',
+            name: t('Отмены'),
+            title: t('Отчёт по отменам'),
             subtitle,
             columns: [
-              { header: 'Номер заказа', key: 'orderNumber', kind: 'number' },
-              { header: 'Блюдо', key: 'name', width: 28 },
-              { header: 'Кол-во', key: 'quantity', kind: 'quantity' },
-              { header: 'Цена', key: 'price', kind: 'money' },
-              { header: 'Сумма потерь', key: 'amount', kind: 'money' },
-              { header: 'Сотрудник', key: 'cancelledBy', width: 20 },
-              { header: 'Дата отмены', key: 'cancelledAt', width: 18 },
-              { header: 'Причина', key: 'reason', width: 30 },
-              { header: 'Официант', key: 'waiter', width: 20 },
-              { header: 'Отмена заказа', key: 'orderCancelled', width: 14 },
+              { header: t('Номер заказа'), key: 'orderNumber', kind: 'number' },
+              { header: t('Блюдо'), key: 'name', width: 28 },
+              { header: t('Кол-во'), key: 'quantity', kind: 'quantity' },
+              { header: t('Цена'), key: 'price', kind: 'money' },
+              { header: t('Сумма потерь'), key: 'amount', kind: 'money' },
+              { header: t('Сотрудник'), key: 'cancelledBy', width: 20 },
+              { header: t('Дата отмены'), key: 'cancelledAt', width: 18 },
+              { header: t('Причина'), key: 'reason', width: 30 },
+              { header: t('Официант'), key: 'waiter', width: 20 },
+              { header: t('Отмена заказа'), key: 'orderCancelled', width: 14 },
             ],
             rows: data.items.map((item) => ({
               ...item,
               cancelledAt: dt(item.cancelledAt),
-              orderCancelled: item.orderCancelled ? 'Да' : 'Нет',
+              orderCancelled: item.orderCancelled ? t('Да') : t('Нет'),
             })),
             totals: {
-              orderNumber: 'Итого',
+              orderNumber: t('Итого'),
               quantity: data.totals.quantity,
               amount: data.totals.amount,
             },
@@ -1038,7 +1103,7 @@ export class ReportsService {
         break;
       }
       default:
-        throw new BadRequestException('Неизвестный отчёт');
+        throw new BadRequestException(t('Неизвестный отчёт'));
     }
 
     const stamp = (value: string) =>

@@ -107,6 +107,16 @@ export class OrdersController {
     return this.orders.getForViewer(id, actor);
   }
 
+  /** «История сервиса» — who did what with the order, oldest first. */
+  @Get(':id/history')
+  @RequireAnyPermission(Permission.PosAccess, Permission.ReportsView)
+  history(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.history(id, actor);
+  }
+
   @Post()
   @RequirePermissions(Permission.OrdersCreate)
   create(@Body() dto: CreateOrderDto, @CurrentUser() actor: AuthUser) {

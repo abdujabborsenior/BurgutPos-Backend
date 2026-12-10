@@ -1,3 +1,5 @@
+import { t } from '../i18n/t';
+
 /**
  * Role permissions — the 27 switches of the role editor, in its order.
  *
@@ -62,16 +64,12 @@ export interface PermissionInfo {
   exclusive: boolean;
 }
 
-/** "6" / "6,5" — the commission as people write it. */
-const formatPercent = (value: number) =>
-  String(Math.round(value * 100) / 100).replace('.', ',');
-
 /**
- * The catalog rendered by the role editor, in its order. The waiter's
- * commission is part of two texts, so it is filled in from the settings.
+ * The catalog rendered by the role editor, in its order, in the request's
+ * language. The waiter's commission is personal (`users.waiter_percent`), so
+ * no rate is printed here.
  */
-export function permissionCatalog(waiterPercent: number): PermissionInfo[] {
-  const percent = formatPercent(waiterPercent);
+export function permissionCatalog(): PermissionInfo[] {
   const item = (
     key: Permission,
     label: string,
@@ -83,104 +81,124 @@ export function permissionCatalog(waiterPercent: number): PermissionInfo[] {
     exclusive: isExclusive(key),
   });
   return [
-    item(Permission.PosAccess, 'Столы', 'Видеть столы и список заказов'),
+    item(Permission.PosAccess, t('Столы'), t('Видеть столы и список заказов')),
     item(
       Permission.OrdersCreate,
-      'Создание заказа',
-      'Открывать пустой стол и создавать новый заказ',
+      t('Создание заказа'),
+      t('Открывать пустой стол и создавать новый заказ'),
     ),
     item(
       Permission.OrdersManageAll,
-      'Управление чужими столами',
-      'Открывать и редактировать заказы других официантов',
+      t('Управление чужими столами'),
+      t('Открывать и редактировать заказы других официантов'),
     ),
     item(
       Permission.OrdersPreview,
-      'Просмотр заказа',
-      'Смотреть содержимое заказа, не открывая его',
+      t('Просмотр заказа'),
+      t('Смотреть содержимое заказа, не открывая его'),
     ),
     item(
       Permission.TablesUnlock,
-      'Снять блокировку стола',
-      'Принудительно снимать блокировку чужого стола',
+      t('Снять блокировку стола'),
+      t('Принудительно снимать блокировку чужого стола'),
     ),
     item(
       Permission.OrdersTransfer,
-      'Сменить стол',
-      'Переносить заказ на другой стол',
+      t('Сменить стол'),
+      t('Переносить заказ на другой стол'),
     ),
-    item(Permission.OrdersCancel, 'Отменить заказ', 'Отменять открытые заказы'),
+    item(
+      Permission.OrdersCancel,
+      t('Отменить заказ'),
+      t('Отменять открытые заказы'),
+    ),
     item(
       Permission.OrdersChangeType,
-      'Сменить тип заказа',
-      'Менять тип заказа (стол ⇄ собой/доставка)',
+      t('Сменить тип заказа'),
+      t('Менять тип заказа (стол ⇄ собой/доставка)'),
     ),
-    item(Permission.OrdersPrint, 'Печать чека', 'Печатать чеки по заказам'),
-    item(Permission.OrdersPay, 'Закрыть стол', 'Закрывать стол после оплаты'),
+    item(
+      Permission.OrdersPrint,
+      t('Печать чека'),
+      t('Печатать чеки по заказам'),
+    ),
+    item(
+      Permission.OrdersPay,
+      t('Закрыть стол'),
+      t('Закрывать стол после оплаты'),
+    ),
     item(
       Permission.OrdersReopen,
-      'Восстановить заказ',
-      'Восстанавливать оплаченные/отменённые заказы',
+      t('Восстановить заказ'),
+      t('Восстанавливать оплаченные/отменённые заказы'),
     ),
-    item(Permission.OrdersDiscount, 'Скидка', 'Давать скидку на заказ'),
+    item(Permission.OrdersDiscount, t('Скидка'), t('Давать скидку на заказ')),
     item(
       Permission.OrdersCancelItems,
-      'Отменить блюдо',
-      'Отменять отправленные блюда с указанием причины',
+      t('Отменить блюдо'),
+      t('Отменять отправленные блюда с указанием причины'),
     ),
-    item(Permission.OrdersEdit, 'Заказы', 'Создавать и редактировать заказы'),
+    item(
+      Permission.OrdersEdit,
+      t('Заказы'),
+      t('Создавать и редактировать заказы'),
+    ),
     item(
       Permission.AdminManage,
-      'Администрирование',
-      'Управление столами, меню, принтерами, сотрудниками',
+      t('Администрирование'),
+      t('Управление столами, меню, принтерами, сотрудниками'),
     ),
-    item(Permission.DashboardView, 'Дашборд', 'Видеть дашборд с показателями'),
-    item(Permission.ReportsView, 'Отчёты', 'Просматривать отчёты'),
-    item(Permission.ShiftsManage, 'Смены', 'Открывать и закрывать смены'),
+    item(
+      Permission.DashboardView,
+      t('Дашборд'),
+      t('Видеть дашборд с показателями'),
+    ),
+    item(Permission.ReportsView, t('Отчёты'), t('Просматривать отчёты')),
+    item(Permission.ShiftsManage, t('Смены'), t('Открывать и закрывать смены')),
     item(
       Permission.AuditView,
-      'Аудит',
-      'Просматривать журнал событий и историю входов',
+      t('Аудит'),
+      t('Просматривать журнал событий и историю входов'),
     ),
     item(
       Permission.SettingsManage,
-      'Настройки',
-      'Изменять настройки заведения и шаблоны чеков',
+      t('Настройки'),
+      t('Изменять настройки заведения и шаблоны чеков'),
     ),
     item(
       Permission.FinanceManage,
-      'Финансы',
-      'Кассовые операции, приход и расход',
+      t('Финансы'),
+      t('Кассовые операции, приход и расход'),
     ),
     item(
       Permission.StockManage,
-      'Склад',
-      'Просматривать остатки и оформлять приходы',
+      t('Склад'),
+      t('Просматривать остатки и оформлять приходы'),
     ),
     item(
       Permission.RolesManage,
-      'Права доступа',
-      'Управлять ролями и правами доступа',
+      t('Права доступа'),
+      t('Управлять ролями и правами доступа'),
     ),
     item(
       Permission.ManagementAccess,
-      'Управление',
-      'Доступ к расширенному управлению',
+      t('Управление'),
+      t('Доступ к расширенному управлению'),
     ),
     item(
       Permission.WaiterEarnings,
-      `Отображение заработка официанта (${percent}%)`,
-      `Видеть свой заработок (${percent}% от продаж) на странице «Я»`,
+      t('Отображение заработка официанта'),
+      t('Видеть свой заработок (свой процент от продаж) на странице «Я»'),
     ),
     item(
       Permission.StockQuantities,
-      'Управление остатками',
-      'Изменять количество назначенных товаров на складе',
+      t('Управление остатками'),
+      t('Изменять количество назначенных товаров на складе'),
     ),
     item(
       Permission.DashboardOnly,
-      'Только дашборд',
-      'Видит только страницу «Дашборд», без меню и других разделов',
+      t('Только дашборд'),
+      t('Видит только страницу «Дашборд», без меню и других разделов'),
     ),
   ];
 }
@@ -238,19 +256,22 @@ export function normalizePermissions(input: readonly string[]): Permission[] {
  */
 export const WAITER_PERMISSION: Permission = Permission.OrdersCreate;
 
+/** A new employee's share, % of their dine-in sales (`users.waiter_percent`). */
+export const DEFAULT_WAITER_PERCENT = 6;
+
 export const DEFAULT_ROLES: {
   name: string;
   description: string;
   permissions: Permission[];
 }[] = [
   {
-    name: 'Администратор',
-    description: 'Полный доступ ко всем разделам системы',
+    name: 'Администратор', // i18n-ignore — stored role, renamed by the owner
+    description: 'Полный доступ ко всем разделам системы', // i18n-ignore — stored
     permissions: REGULAR_PERMISSIONS,
   },
   {
-    name: 'Кассир',
-    description: 'Касса, заказы, смены, финансы и склад',
+    name: 'Кассир', // i18n-ignore — stored role, renamed by the owner
+    description: 'Касса, заказы, смены, финансы и склад', // i18n-ignore — stored
     permissions: normalizePermissions([
       Permission.OrdersCreate,
       Permission.OrdersEdit,
@@ -270,8 +291,8 @@ export const DEFAULT_ROLES: {
     ]),
   },
   {
-    name: 'Официант',
-    description: 'Обслуживание столов и приём заказов',
+    name: 'Официант', // i18n-ignore — stored role, renamed by the owner
+    description: 'Обслуживание столов и приём заказов', // i18n-ignore — stored
     permissions: normalizePermissions([
       Permission.OrdersCreate,
       Permission.OrdersEdit,

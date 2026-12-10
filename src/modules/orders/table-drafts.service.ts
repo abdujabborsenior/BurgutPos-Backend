@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { OrderType } from '../../common/constants/enums';
 import { Permission } from '../../common/constants/permissions';
+import { inRussian, t } from '../../common/i18n/t';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { compare } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
@@ -60,7 +61,10 @@ export class TableDraftsService {
       const open = await this.orders.findOpenAtTable(tableId);
       if (open) {
         throw new ConflictException({
-          message: `За «${table.name}» уже открыт заказ #${open.number}`,
+          message: t('За «{table}» уже открыт заказ #{number}', {
+            table: table.name,
+            number: open.number,
+          }),
           code: 'TABLE_HAS_ORDER',
           orderId: open.id,
         });
@@ -72,16 +76,19 @@ export class TableDraftsService {
         if (!dto.force) throw await this.heldError(row.userId);
         if (!hasPermission(actor, Permission.TablesUnlock)) {
           throw new ForbiddenException(
-            'Недостаточно прав, чтобы снять блокировку стола',
+            t('Недостаточно прав, чтобы снять блокировку стола'),
           );
         }
         const name = (await this.users.getFullName(row.userId)) ?? '—';
-        await this.audit.record(actor, {
-          action: AuditAction.OrderUnlock,
-          entityType: 'table',
-          entityId: tableId,
-          summary: `«${table.name}»: снята блокировка, новый заказ оформлял(а) ${name}`,
-        });
+        await this.audit.record(
+          actor,
+          inRussian(() => ({
+            action: AuditAction.OrderUnlock,
+            entityType: 'table',
+            entityId: tableId,
+            summary: `«${table.name}»: снята блокировка, новый заказ оформлял(а) ${name}`,
+          })),
+        );
       }
 
       const settings = await this.settings.get();
@@ -175,9 +182,10 @@ export class TableDraftsService {
   }
 
   private async heldError(holderId: number) {
-    const name = (await this.users.getFullName(holderId)) ?? 'другой сотрудник';
+    const name =
+      (await this.users.getFullName(holderId)) ?? t('другой сотрудник');
     return new ConflictException({
-      message: `Стол занят: ${name} оформляет здесь заказ`,
+      message: t('Стол занят: {name} оформляет здесь заказ', { name }),
       code: 'TABLE_DRAFT',
       heldBy: { id: holderId, fullName: name },
     });

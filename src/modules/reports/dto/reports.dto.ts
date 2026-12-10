@@ -12,6 +12,7 @@ import {
 } from 'class-validator';
 import { OrderStatus, OrderType } from '../../../common/constants/enums';
 import { ToUpper, Trim } from '../../../common/decorators/transform.decorators';
+import { tk } from '../../../common/i18n/t';
 import {
   DATE_OR_DATE_TIME,
   DATE_OR_DATE_TIME_MESSAGE,
@@ -208,7 +209,7 @@ export class DishHistoryQueryDto extends PagedReportQueryDto {
 export class EmployeeOrdersQueryDto extends PagedReportQueryDto {
   /** The waiter's id, or `none` for the «Без официанта» row. */
   @Matches(/^(\d{1,9}|none)$/, {
-    message: 'waiter: укажите id сотрудника или none',
+    message: tk('waiter: укажите id сотрудника или none'),
   })
   waiter!: string;
 }

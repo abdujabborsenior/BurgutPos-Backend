@@ -17,6 +17,7 @@ import {
   ARCHIVE_STATUSES,
   type ArchiveStatus,
 } from '../../../common/dto/pagination-query.dto';
+import { tk } from '../../../common/i18n/t';
 
 export class PaymentMethodListQueryDto {
   @IsOptional()
@@ -27,11 +28,11 @@ export class PaymentMethodListQueryDto {
 export class CreatePaymentMethodDto {
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название способа оплаты' })
-  @MaxLength(60, { message: 'Название — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название способа оплаты') })
+  @MaxLength(60, { message: tk('Название — не более 60 символов') })
   name: string;
 
-  @IsEnum(PaymentMethodType, { message: 'Выберите тип способа оплаты' })
+  @IsEnum(PaymentMethodType, { message: tk('Выберите тип способа оплаты') })
   type: PaymentMethodType;
 
   @IsOptional()
@@ -46,12 +47,12 @@ export class UpdatePaymentMethodDto {
   @IsOptional()
   @Trim()
   @IsString()
-  @IsNotEmpty({ message: 'Укажите название способа оплаты' })
-  @MaxLength(60, { message: 'Название — не более 60 символов' })
+  @IsNotEmpty({ message: tk('Укажите название способа оплаты') })
+  @MaxLength(60, { message: tk('Название — не более 60 символов') })
   name?: string;
 
   @IsOptional()
-  @IsEnum(PaymentMethodType, { message: 'Выберите тип способа оплаты' })
+  @IsEnum(PaymentMethodType, { message: tk('Выберите тип способа оплаты') })
   type?: PaymentMethodType;
 
   @IsOptional()
