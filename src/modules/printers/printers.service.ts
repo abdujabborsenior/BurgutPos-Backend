@@ -39,15 +39,22 @@ export class PrintersService {
    * Active printers to pick from and to print on: the terminal needs to know
    * whether a printer is on the network (the server sends to it) or on USB
    * (the terminal's browser prints), and which one takes bills and receipts.
+   * A network printer's address goes along: the BurgutPOS desktop program can
+   * feed it from the terminal itself when the server cannot reach it.
    */
   async options() {
     const items = await this.printers.list('active');
-    return items.map((printer) => ({
-      id: printer.id,
-      name: printer.name,
-      connection: printer.connection,
-      isDefault: printer.isDefault,
-    }));
+    return items.map((printer) => {
+      const network = printer.connection === PrinterConnection.Lan;
+      return {
+        id: printer.id,
+        name: printer.name,
+        connection: printer.connection,
+        isDefault: printer.isDefault,
+        host: network ? printer.host : null,
+        port: network ? printer.port : null,
+      };
+    });
   }
 
   /** Where bills and receipts go — the active default printer, if any. */
