@@ -12,6 +12,7 @@ import {
   WAITER_SHARE_SQL,
 } from '../../../common/utils/sql';
 import { t } from '../../../common/i18n/t';
+import { parseDeviceOrderNumber } from '../../../common/utils/order-number';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
 import { Order } from '../../orders/entities/order.entity';
@@ -374,7 +375,10 @@ export class ReportsRepository extends BaseRepository<Order> {
     }
     if (filter.search) {
       const digits = filter.search.replace(/^[#№]/, '');
-      if (/^\d{1,9}$/.test(digits)) {
+      const offline = parseDeviceOrderNumber(digits);
+      if (offline !== null) {
+        where.push(`o.number = ${bind(offline)}`);
+      } else if (/^\d{1,9}$/.test(digits)) {
         const number = bind(Number(digits));
         where.push(
           `(o.number = ${number} OR o.id = ${number} OR o.customer_phone ILIKE ${bind(likeContains(digits))})`,

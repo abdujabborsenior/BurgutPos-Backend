@@ -27,10 +27,11 @@ import { Payment } from './payment.entity';
 
 @Entity('orders')
 // A table can carry only one open order — the database guarantees it even
-// when two terminals open the same table simultaneously.
+// when two terminals open the same table simultaneously. The exception is
+// `parallel`: orders two computers opened there without seeing each other.
 @Index('uq_orders_open_table', ['tableId'], {
   unique: true,
-  where: `"status" = 'OPEN' AND "table_id" IS NOT NULL`,
+  where: `"status" = 'OPEN' AND "table_id" IS NOT NULL AND NOT "parallel"`,
 })
 @Index('ix_orders_status_type', ['status', 'type'])
 @Index('ix_orders_closed_at', ['closedAt'])
@@ -71,6 +72,24 @@ export class Order {
   @ManyToOne(() => DiningTable, { nullable: true, onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'table_id' })
   table: DiningTable | null;
+
+  /**
+   * A second open order at a taken table, made on a computer that worked
+   * without the internet. Only a merge of offline work sets it; the database
+   * takes it off when the order closes or the table is free again.
+   */
+  @Column({ type: 'boolean', default: false })
+  parallel: boolean;
+
+  /**
+   * The order is for dishes that were added on one computer after another had
+   * closed this one — always the order people made, also when its extra order
+   * was closed in turn. Set by a merge of offline work; the computers tell by
+   * it which order is meant when each of them has made its own.
+   */
+  @Index('ix_orders_late_of', { where: '"late_of_id" IS NOT NULL' })
+  @Column({ type: 'int', nullable: true })
+  lateOfId: number | null;
 
   @Index('ix_orders_waiter')
   @Column({ type: 'int', nullable: true })

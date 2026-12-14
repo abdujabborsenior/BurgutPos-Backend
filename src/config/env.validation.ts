@@ -30,10 +30,34 @@ export const envValidationSchema = Joi.object({
   REFRESH_TOKEN_TTL_DAYS: Joi.number().integer().min(1).max(365).default(30),
   COOKIE_SECURE: Joi.boolean().default(false),
 
-  SUPERADMIN_LOGIN: Joi.string().min(3).max(64).required(),
-  SUPERADMIN_PASSWORD: Joi.string().min(6).max(128).required(),
+  // A copy gets its people from the server; everyone else has to have them.
+  SUPERADMIN_LOGIN: Joi.when('SYNC_ROLE', {
+    is: 'device',
+    then: Joi.string().allow('').default(''),
+    otherwise: Joi.string().min(3).max(64).required(),
+  }),
+  SUPERADMIN_PASSWORD: Joi.when('SYNC_ROLE', {
+    is: 'device',
+    then: Joi.string().allow('').default(''),
+    otherwise: Joi.string().min(6).max(128).required(),
+  }),
   // i18n-ignore — developer-facing default, stored as the superadmin's name
   SUPERADMIN_NAME: Joi.string().max(120).default('Суперадмин'),
+
+  // "device" is set by the desktop program for its own copy of the database.
+  SYNC_ROLE: Joi.string().valid('server', 'device').default('server'),
+  SYNC_UPSTREAM_URL: Joi.when('SYNC_ROLE', {
+    is: 'device',
+    then: Joi.string()
+      .uri({ scheme: ['http', 'https'] })
+      .required(),
+    otherwise: Joi.string().allow('').default(''),
+  }),
+  SYNC_CONTROL_KEY: Joi.when('SYNC_ROLE', {
+    is: 'device',
+    then: Joi.string().min(32).required(),
+    otherwise: Joi.string().allow('').default(''),
+  }),
 
   UPLOAD_DIR: Joi.string().default('uploads'),
   SWAGGER_ENABLED: Joi.boolean().default(false),

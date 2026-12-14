@@ -6,7 +6,9 @@ import {
 } from '../../common/constants/enums';
 import { formatSum } from '../../common/constants/labels';
 import { t, tk } from '../../common/i18n/t';
+import { formatId } from '../../common/utils/device-ids';
 import { mulMoney, sumMoney } from '../../common/utils/money';
+import { formatOrderNumber } from '../../common/utils/order-number';
 import { AuditAction } from '../audit/audit.actions';
 
 /**
@@ -428,7 +430,9 @@ export function buildOrderHistory(
       kind: 'merged_into',
       title: t('Объединён с другим заказом'),
       detail: t('Позиции перенесены в заказ #{number}', {
-        number: mergedIntoNumber ?? order.mergedIntoId,
+        number: mergedIntoNumber
+          ? formatOrderNumber(mergedIntoNumber)
+          : formatId(order.mergedIntoId),
       }),
       lines: [],
       amount: null,

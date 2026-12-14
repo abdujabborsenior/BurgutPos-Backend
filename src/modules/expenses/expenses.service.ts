@@ -34,7 +34,9 @@ import {
   isDateKey,
   todayInTimeZone,
 } from '../../common/utils/dates';
+import { formatId, idCell } from '../../common/utils/device-ids';
 import { addMoney, money, subMoney, sumMoney } from '../../common/utils/money';
+import { formatOrderNumber } from '../../common/utils/order-number';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
@@ -203,7 +205,7 @@ export class ExpensesService {
           action: AuditAction.ExpenseCreate,
           entityType: 'expense',
           entityId: expenseId,
-          summary: `Расход компании ${formatSum(amount)} (${method.name}, смена №${shift.id}): взял(а) ${employee}, ${dto.comment}${
+          summary: `Расход компании ${formatSum(amount)} (${method.name}, смена №${formatId(shift.id)}): взял(а) ${employee}, ${dto.comment}${
             period ? ` (за ${describePeriod(period)})` : ''
           }`,
           details: { kind: ExpenseKind.Company },
@@ -246,7 +248,7 @@ export class ExpensesService {
       const taken = await this.stock.takeForExpense(dto.items, {
         userId: actor.id,
         // i18n-ignore — stored in the stock movement, like the audit log
-        comment: `Расход компании №${expenseId}: ${employee} — ${dto.comment}`,
+        comment: `Расход компании №${formatId(expenseId)}: ${employee} — ${dto.comment}`,
       });
       await this.expenses.insertItems(
         taken.map((line) => ({
@@ -271,7 +273,7 @@ export class ExpensesService {
           action: AuditAction.ExpenseCreate,
           entityType: 'expense',
           entityId: expenseId,
-          summary: `Расход компании товаром на ${formatSum(amount)} (смена №${shift.id}): взял(а) ${employee} — ${describeGoods(taken)}. ${dto.comment}${
+          summary: `Расход компании товаром на ${formatSum(amount)} (смена №${formatId(shift.id)}): взял(а) ${employee} — ${describeGoods(taken)}. ${dto.comment}${
             period ? ` (за ${describePeriod(period)})` : ''
           }`,
           details: { kind: ExpenseKind.Company, goods: true },
@@ -374,7 +376,7 @@ export class ExpensesService {
         throw new ConflictException(
           t(
             'Смена №{id} уже закрыта — расход из закрытой смены отменить нельзя',
-            { id: expense.shiftId },
+            { id: formatId(expense.shiftId) },
           ),
         );
       }
@@ -382,7 +384,7 @@ export class ExpensesService {
         throw new ConflictException(
           t(
             'Питание уже закрыто выплатой зарплаты №{id} — сначала отмените выплату',
-            { id: expense.settledById },
+            { id: formatId(expense.settledById) },
           ),
         );
       }
@@ -403,7 +405,7 @@ export class ExpensesService {
           {
             userId: actor.id,
             // i18n-ignore — stored in the stock movement, like the audit log
-            comment: `Отмена расхода компании №${id}: ${dto.reason}`,
+            comment: `Отмена расхода компании №${formatId(id)}: ${dto.reason}`,
           },
         );
       }
@@ -427,7 +429,7 @@ export class ExpensesService {
           const what =
             expense.kind === ExpenseKind.Company
               ? (before?.comment ?? '')
-              : `заказ #${before?.order?.number ?? '—'}`;
+              : `заказ #${before?.order ? formatOrderNumber(before.order.number) : '—'}`;
           return {
             action: AuditAction.ExpenseCancel,
             entityType: 'expense',
@@ -515,7 +517,7 @@ export class ExpensesService {
                 from: overlap.periodFrom,
                 to: overlap.periodTo,
               }),
-              id: overlap.id,
+              id: formatId(overlap.id),
             },
           ),
         );
@@ -555,7 +557,7 @@ export class ExpensesService {
           action: AuditAction.ExpenseCreate,
           entityType: 'expense',
           entityId: payoutId,
-          summary: `Выплата зарплаты ${formatSum(amount)} (${method.name}, смена №${shift.id}): ${employee.fullName} за ${describePeriod(range)}${
+          summary: `Выплата зарплаты ${formatSum(amount)} (${method.name}, смена №${formatId(shift.id)}): ${employee.fullName} за ${describePeriod(range)}${
             meals.count
               ? `; закрыто питание: ${meals.count} на ${formatSum(meals.amount)}`
               : ''
@@ -729,7 +731,7 @@ export class ExpensesService {
           { header: t('Статус'), key: 'status', width: 34 },
         ],
         rows: rows.map((row) => ({
-          id: row.id,
+          id: idCell(row.id),
           at: formatDateTimeInZone(row.createdAt, this.timeZone),
           kind: EXPENSE_KIND_LABELS[row.kind],
           employee: row.employee?.fullName ?? '',
@@ -741,11 +743,13 @@ export class ExpensesService {
               : '',
           content: this.describeContent(row),
           createdBy: row.createdBy?.fullName ?? '',
-          shift: row.shiftId,
+          shift: idCell(row.shiftId),
           status: row.cancelledAt
             ? t('Отменён: {reason}', { reason: row.cancelReason ?? '' })
             : row.settledBy
-              ? t('Закрыто выплатой №{id}', { id: row.settledBy.id })
+              ? t('Закрыто выплатой №{id}', {
+                  id: formatId(row.settledBy.id),
+                })
               : awaitsPayout(row)
                 ? t('Ждёт выплаты зарплаты')
                 : row.kind === ExpenseKind.Staff
@@ -940,7 +944,7 @@ export class ExpensesService {
       return [
         row.order
           ? t('Заказ #{number}: {dishes}', {
-              number: row.order.number,
+              number: formatOrderNumber(row.order.number),
               dishes: describeLines(row.lines),
             })
           : '',

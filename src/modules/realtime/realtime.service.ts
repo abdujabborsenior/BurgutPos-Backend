@@ -19,7 +19,8 @@ export type RealtimeScope =
   | 'printers'
   | 'dashboard'
   | 'team'
-  | 'expenses';
+  | 'expenses'
+  | 'sync';
 
 @Injectable()
 export class RealtimeService {

@@ -8,6 +8,7 @@ import { Permission } from '../../common/constants/permissions';
 import { inRussian, t } from '../../common/i18n/t';
 import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { compare } from '../../common/utils/money';
+import { formatOrderNumber } from '../../common/utils/order-number';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { AuditAction } from '../audit/audit.actions';
 import { AuditService } from '../audit/audit.service';
@@ -63,7 +64,7 @@ export class TableDraftsService {
         throw new ConflictException({
           message: t('За «{table}» уже открыт заказ #{number}', {
             table: table.name,
-            number: open.number,
+            number: formatOrderNumber(open.number),
           }),
           code: 'TABLE_HAS_ORDER',
           orderId: open.id,

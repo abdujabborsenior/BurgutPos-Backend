@@ -76,6 +76,11 @@ export interface SaleContext {
   orderId: number;
   userId: number;
   comment?: string | null;
+  /**
+   * The sale has already happened (on a computer without the internet): it is
+   * written even when the stock goes below zero.
+   */
+  happened?: boolean;
 }
 
 const other = (location: StockLocation): StockLocation =>
@@ -652,7 +657,11 @@ export class StockService {
     for (const [dishId, quantity] of byDish) {
       const row = await this.levels.changeTrackedSaleQty(dishId, -quantity);
       if (!row) continue;
-      if (row.saleQty < 0 && !settings.allowNegativeStock) {
+      if (
+        row.saleQty < 0 &&
+        !settings.allowNegativeStock &&
+        !context.happened
+      ) {
         const available = Math.max(addQty(row.saleQty, quantity), 0);
         throw new ConflictException(
           t('Недостаточно остатка «{name}»: в продаже {quantity} {unit}', {

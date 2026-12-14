@@ -6,6 +6,7 @@ import {
   OrderType,
 } from '../../../common/constants/enums';
 import type { SortOrder } from '../../../common/dto/pagination-query.dto';
+import { parseDeviceOrderNumber } from '../../../common/utils/order-number';
 import { likeContains } from '../../../common/utils/strings';
 import { BaseRepository } from '../../../database/base.repository';
 import { Order } from '../entities/order.entity';
@@ -130,7 +131,8 @@ export class OrdersRepository extends BaseRepository<Order> {
     tableId: number,
   ): Promise<{ id: number; number: number } | null> {
     const [row] = await this.query<{ id: number; number: number }>(
-      `SELECT id, number FROM orders WHERE table_id = $1 AND status = 'OPEN' LIMIT 1`,
+      `SELECT id, number FROM orders WHERE table_id = $1 AND status = 'OPEN'
+        ORDER BY parallel, id LIMIT 1`,
       [tableId],
     );
     return row ?? null;
@@ -146,6 +148,8 @@ export class OrdersRepository extends BaseRepository<Order> {
       .addSelect(['lb.id', 'lb.fullName'])
       .where('o.status = :status', { status: OrderStatus.Open })
       .andWhere('o.tableId IS NOT NULL')
+      .orderBy('o.parallel', 'ASC')
+      .addOrderBy('o.id', 'ASC')
       .getMany();
   }
 
@@ -230,7 +234,10 @@ export class OrdersRepository extends BaseRepository<Order> {
       qb.andWhere('o.shiftId = :shiftId', { shiftId: filter.shiftId });
     if (filter.search) {
       const digits = filter.search.replace(/^[#№]/, '');
-      if (/^\d+$/.test(digits) && digits.length <= 9) {
+      const offline = parseDeviceOrderNumber(digits);
+      if (offline !== null) {
+        qb.andWhere('o.number = :number', { number: offline });
+      } else if (/^\d+$/.test(digits) && digits.length <= 9) {
         qb.andWhere(
           '(o.number = :number OR o.id = :number OR o.customerPhone ILIKE :search)',
           { number: Number(digits), search: likeContains(digits) },

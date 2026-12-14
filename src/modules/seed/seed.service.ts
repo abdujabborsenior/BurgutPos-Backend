@@ -4,7 +4,7 @@ import {
   type OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { AuthConfig } from '../../config/configuration';
+import type { AuthConfig, SyncConfig } from '../../config/configuration';
 import { PaymentMethodsService } from '../payment-methods/payment-methods.service';
 import { RolesService } from '../roles/roles.service';
 import { SettingsService } from '../settings/settings.service';
@@ -27,6 +27,8 @@ export class SeedService implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    // A computer's copy gets everything from the server, these rows included.
+    if (this.config.getOrThrow<SyncConfig>('sync').role === 'device') return;
     await this.settings.ensureRow();
     await this.roles.ensureDefaults();
     await this.paymentMethods.ensureDefaults();

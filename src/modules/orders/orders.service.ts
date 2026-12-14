@@ -31,6 +31,8 @@ import { type AuthUser, hasPermission } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
 import { dateInTimeZone } from '../../common/utils/dates';
+import { formatId } from '../../common/utils/device-ids';
+import { formatOrderNumber } from '../../common/utils/order-number';
 import { isUniqueViolation } from '../../common/utils/pg-errors';
 import {
   addMoney,
@@ -132,33 +134,40 @@ export class OrdersService {
     const counts = await this.orders.lineCounts(
       openOrders.map((order) => order.id),
     );
-    const byTable = new Map(openOrders.map((order) => [order.tableId, order]));
+    // Two computers without the internet may each have opened an order at one
+    // table: the «parallel» ones come after the table's own.
+    const byTable = new Map<number | null, Order[]>();
+    for (const order of openOrders)
+      byTable.set(order.tableId, [
+        ...(byTable.get(order.tableId) ?? []),
+        order,
+      ]);
+    const view = (order: Order) => ({
+      id: order.id,
+      number: order.number,
+      createdAt: order.createdAt,
+      total: order.total,
+      guests: order.guests,
+      itemsCount: counts.get(order.id)?.items ?? 0,
+      removedCount: counts.get(order.id)?.removed ?? 0,
+      precheckAt: order.precheckAt,
+      precheckCount: order.precheckCount,
+      waiter: userRef(order.waiter),
+      lock: this.lockView(order),
+    });
     return halls.map((hall) => ({
       id: hall.id,
       name: hall.name,
       /** The hall's own service charge (null — the general setting applies). */
       servicePercent: hall.servicePercent,
       tables: (hall.tables ?? []).map((table) => {
-        const order = byTable.get(table.id);
+        const [order, ...others] = byTable.get(table.id) ?? [];
         return {
           id: table.id,
           name: table.name,
           seats: table.seats,
-          order: order
-            ? {
-                id: order.id,
-                number: order.number,
-                createdAt: order.createdAt,
-                total: order.total,
-                guests: order.guests,
-                itemsCount: counts.get(order.id)?.items ?? 0,
-                removedCount: counts.get(order.id)?.removed ?? 0,
-                precheckAt: order.precheckAt,
-                precheckCount: order.precheckCount,
-                waiter: userRef(order.waiter),
-                lock: this.lockView(order),
-              }
-            : null,
+          order: order ? view(order) : null,
+          otherOrders: others.map(view),
           // «Стол занят — оформляется заказ»: someone is putting a new order
           // together here and has not sent it yet.
           draft: order ? null : (drafts.get(table.id) ?? null),
@@ -1200,7 +1209,9 @@ export class OrdersService {
       order.status !== OrderStatus.Paid
     ) {
       throw new ConflictException(
-        t('Заказ #{number} уже не числится расходом', { number: order.number }),
+        t('Заказ #{number} уже не числится расходом', {
+          number: formatOrderNumber(order.number),
+        }),
       );
     }
     const shift = await this.shifts.requireOpenShift();
@@ -1249,6 +1260,53 @@ export class OrdersService {
       cancelReason: reason,
     });
     this.notify(['dashboard', 'shift']);
+  }
+
+  // ─────────────── Offline work coming in (modules/sync) ───────────────
+  // These run inside the merge's transaction.
+
+  /** Counts an open order again after its lines were merged. */
+  async recount(orderId: number): Promise<void> {
+    const order = await this.orders.findByIdForUpdate(orderId);
+    if (order?.status === OrderStatus.Open) await this.recalculate(order);
+  }
+
+  /**
+   * An open order for dishes that belong to an order already closed on
+   * another computer: the same table, waiter and service charge. Payment,
+   * cancelling or joining is up to the people.
+   */
+  async openForLateItems(
+    sourceId: number,
+  ): Promise<{ id: number; number: number }> {
+    const source = await this.orders.findById(sourceId);
+    if (!source) throw new NotFoundException(t('Заказ не найден'));
+    const shift = await this.shifts.currentStatus();
+    const businessDate = dateInTimeZone(new Date(), this.timeZone);
+    const number = await this.orderNumbers.next(businessDate);
+    const id = await this.orders.insert({
+      businessDate,
+      number,
+      type: source.type,
+      status: OrderStatus.Open,
+      tableId: source.tableId,
+      parallel:
+        source.tableId !== null &&
+        (await this.orders.findOpenAtTable(source.tableId)) !== null,
+      waiterId: source.waiterId,
+      createdById: source.createdById,
+      shiftId: shift?.id ?? source.shiftId,
+      customerName: source.customerName,
+      customerPhone: source.customerPhone,
+      deliveryAddress: source.deliveryAddress,
+      deliveryFee: 0,
+      servicePercent: source.servicePercent,
+      // Always the order people made: the extra ones have other ids elsewhere.
+      lateOfId: source.lateOfId ?? source.id,
+      // i18n-ignore — stored with the order, like a comment people type
+      comment: `Дополнение к заказу #${formatOrderNumber(source.number)}`,
+    });
+    return { id, number };
   }
 
   // ─────────────────────────────── Internals ───────────────────────────────
@@ -1353,7 +1411,7 @@ export class OrdersService {
     if (order.status === OrderStatus.Merged) {
       throw new ConflictException(
         t('Заказ объединён с заказом #{number}', {
-          number: order.mergedIntoId ?? '',
+          number: order.mergedIntoId ? formatId(order.mergedIntoId) : '',
         }),
       );
     }
@@ -1410,8 +1468,8 @@ export class OrdersService {
         : null;
     return inRussian(() =>
       table
-        ? `Заказ #${order.number} («${table.name}»)`
-        : `Заказ #${order.number} (${ORDER_TYPE_LABELS[order.type]})`,
+        ? `Заказ #${formatOrderNumber(order.number)} («${table.name}»)`
+        : `Заказ #${formatOrderNumber(order.number)} (${ORDER_TYPE_LABELS[order.type]})`,
     );
   }
 

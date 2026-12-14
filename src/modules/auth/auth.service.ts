@@ -9,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { OnEvent } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { Cron } from '@nestjs/schedule';
-import type { AuthConfig } from '../../config/configuration';
+import type { AuthConfig, SyncConfig } from '../../config/configuration';
 import { AppEvent, type UserAccessRevokedEvent } from '../../common/events';
 import { t, tk } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
@@ -65,6 +65,7 @@ const UNAUTHORIZED = tk('Сессия истекла. Войдите снова'
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly authConfig: AuthConfig;
+  private readonly isCopy: boolean;
 
   constructor(
     private readonly users: UsersService,
@@ -74,6 +75,7 @@ export class AuthService {
     config: ConfigService,
   ) {
     this.authConfig = config.getOrThrow<AuthConfig>('auth');
+    this.isCopy = config.getOrThrow<SyncConfig>('sync').role === 'device';
   }
 
   async login(dto: LoginDto, meta: ClientMeta): Promise<AuthResult> {
@@ -191,6 +193,17 @@ export class AuthService {
     return UsersService.toAuthUser(user, session.id);
   }
 
+  /**
+   * On a copy only: somebody whose token is the server's, not ours. The
+   * desktop program has checked it there (see JwtAuthGuard).
+   */
+  async vouched(userId: number): Promise<AuthUser> {
+    const user = await this.users.findIdentity(userId);
+    if (!user?.isActive || (!user.isSuperadmin && !user.roleId))
+      throw new UnauthorizedException(UNAUTHORIZED);
+    return UsersService.toAuthUser(user, '');
+  }
+
   async profile(authUser: AuthUser): Promise<ProfileView> {
     const user = await this.users.findIdentity(authUser.id);
     if (!user) throw new UnauthorizedException(UNAUTHORIZED);
@@ -236,6 +249,8 @@ export class AuthService {
 
   @Cron('0 30 4 * * *', { name: 'sessions-cleanup' })
   async cleanupSessions(): Promise<void> {
+    // A computer's copy follows the server: cleaned there, cleaned here.
+    if (this.isCopy) return;
     const before = new Date(Date.now() - 7 * 86_400_000);
     const removed = await this.sessions.deleteStale(before);
     if (removed) this.logger.log(`Removed ${removed} stale sessions`);

@@ -52,11 +52,27 @@ export interface MediaConfig {
   bunny: BunnyConfig;
 }
 
+/**
+ * server — this database is the main one (the site, or a till that works on
+ *          its own);
+ * device — a desktop computer's copy of it, for work without the internet.
+ */
+export type SyncRole = 'server' | 'device';
+
+export interface SyncConfig {
+  role: SyncRole;
+  /** device: the address of the server, without /api. */
+  upstreamUrl: string;
+  /** device: lets the desktop program, and nobody else, steer the copy. */
+  controlKey: string;
+}
+
 export interface Config {
   app: AppConfig;
   db: DatabaseConfig;
   auth: AuthConfig;
   media: MediaConfig;
+  sync: SyncConfig;
 }
 
 const bool = (value: string | undefined, fallback: boolean): boolean =>
@@ -110,6 +126,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         pullZoneUrl: (env.BUNNY_PULL_ZONE_URL ?? '').replace(/\/+$/, ''),
         folder: (env.BUNNY_FOLDER ?? '').replace(/^\/+|\/+$/g, ''),
       },
+    },
+    sync: {
+      role: (env.SYNC_ROLE as SyncRole) || 'server',
+      upstreamUrl: (env.SYNC_UPSTREAM_URL ?? '').replace(/\/+$/, ''),
+      controlKey: env.SYNC_CONTROL_KEY ?? '',
     },
     auth: {
       accessSecret: env.JWT_ACCESS_SECRET ?? '',

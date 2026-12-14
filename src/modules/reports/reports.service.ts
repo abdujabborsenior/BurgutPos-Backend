@@ -18,7 +18,9 @@ import {
   formatDateTimeInZone,
   minuteInTimeZone,
 } from '../../common/utils/dates';
+import { formatId, idCell } from '../../common/utils/device-ids';
 import { money, subMoney, sumMoney } from '../../common/utils/money';
+import { orderNumberCell } from '../../common/utils/order-number';
 import { OrdersService } from '../orders/orders.service';
 import { SettingsService } from '../settings/settings.service';
 import type {
@@ -585,7 +587,7 @@ export class ReportsService {
       );
     const subtitle = period.shift
       ? t('Смена №{id} · {cashier} · {from} — {to}', {
-          id: period.shift.id,
+          id: formatId(period.shift.id),
           cashier: period.shift.openedBy,
           from: label(period.from),
           to: label(period.to),
@@ -786,6 +788,9 @@ export class ReportsService {
             ],
             rows: data.items.map((order) => ({
               ...order,
+              id: idCell(order.id),
+              number: orderNumberCell(order.number),
+              shiftId: order.shiftId === null ? '' : idCell(order.shiftId),
               type: ORDER_TYPE_LABELS[order.type],
               status: ORDER_STATUS_LABELS[order.status],
               table: order.table?.name ?? '',
@@ -959,6 +964,7 @@ export class ReportsService {
             ],
             rows: data.items.map((item) => ({
               ...item,
+              id: idCell(item.id),
               openedAt: dt(item.openedAt),
               closedAt: dt(item.closedAt),
               status: item.status === 'OPEN' ? t('Открыта') : t('Закрыта'),
@@ -1090,6 +1096,7 @@ export class ReportsService {
             ],
             rows: data.items.map((item) => ({
               ...item,
+              orderNumber: orderNumberCell(item.orderNumber),
               cancelledAt: dt(item.cancelledAt),
               orderCancelled: item.orderCancelled ? t('Да') : t('Нет'),
             })),

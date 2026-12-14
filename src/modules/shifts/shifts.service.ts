@@ -11,6 +11,7 @@ import { inRussian, t } from '../../common/i18n/t';
 import type { AuthUser } from '../../common/types/auth-user';
 import { paginated } from '../../common/types/paginated';
 import { optionalDateRange } from '../../common/utils/date-range';
+import { formatId } from '../../common/utils/device-ids';
 import { addMoney, compare, money, subMoney } from '../../common/utils/money';
 import { TransactionService } from '../../database/transaction/transaction.service';
 import { AuditAction } from '../audit/audit.actions';
@@ -119,7 +120,7 @@ export class ShiftsService {
           action: AuditAction.ShiftOpen,
           entityType: 'shift',
           entityId: created.id,
-          summary: `Смена №${created.id} открыта, в кассе ${formatSum(created.openingCash)}`,
+          summary: `Смена №${formatId(created.id)} открыта, в кассе ${formatSum(created.openingCash)}`,
         })),
       );
       return created;
@@ -160,7 +161,7 @@ export class ShiftsService {
           action: AuditAction.ShiftClose,
           entityType: 'shift',
           entityId: shift.id,
-          summary: `Смена №${shift.id} закрыта: выручка ${formatSum(aggregates.revenue)}, в кассе ${formatSum(counted)}${
+          summary: `Смена №${formatId(shift.id)} закрыта: выручка ${formatSum(aggregates.revenue)}, в кассе ${formatSum(counted)}${
             difference === 0
               ? ', без расхождения'
               : `, ${difference > 0 ? 'излишек' : 'недостача'} ${formatSum(Math.abs(difference))}`
@@ -192,7 +193,7 @@ export class ShiftsService {
           action: isIn ? AuditAction.CashIn : AuditAction.CashOut,
           entityType: 'shift',
           entityId: shift.id,
-          summary: `${isIn ? 'Приход' : 'Расход'} ${formatSum(dto.amount)} (смена №${shift.id}): ${dto.comment}`,
+          summary: `${isIn ? 'Приход' : 'Расход'} ${formatSum(dto.amount)} (смена №${formatId(shift.id)}): ${dto.comment}`,
         })),
       );
       return shift.id;
@@ -276,6 +277,35 @@ export class ShiftsService {
       });
     }
     return shift;
+  }
+
+  /**
+   * Counts the figures of a closed shift again: sales made on a computer
+   * without the internet came in after it had been closed. The counted cash
+   * stays; returns the figures before and after (null — nothing changed).
+   */
+  async recount(id: number): Promise<{
+    before: { revenue: number; expectedCash: number };
+    after: { revenue: number; expectedCash: number };
+  } | null> {
+    const shift = await this.shifts.findById(id);
+    if (!shift || shift.status !== ShiftStatus.Closed) return null;
+    const aggregates = await this.shifts.aggregates(id);
+    const before = {
+      revenue: shift.revenue ?? 0,
+      expectedCash: shift.expectedCash ?? 0,
+    };
+    const after = {
+      revenue: money(aggregates.revenue),
+      expectedCash: this.expectedCash(shift, aggregates),
+    };
+    if (
+      compare(before.revenue, after.revenue) === 0 &&
+      compare(before.expectedCash, after.expectedCash) === 0
+    )
+      return null;
+    await this.shifts.update(id, after);
+    return { before, after };
   }
 
   /** opening + cash payments + приход − расход − расходы наличными. */

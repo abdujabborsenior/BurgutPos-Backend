@@ -27,6 +27,7 @@ import { SeedModule } from './modules/seed/seed.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { ShiftsModule } from './modules/shifts/shifts.module';
 import { StockModule } from './modules/stock/stock.module';
+import { SyncModule } from './modules/sync/sync.module';
 import { UsersModule } from './modules/users/users.module';
 
 @Module({
@@ -59,6 +60,7 @@ import { UsersModule } from './modules/users/users.module';
     ExpensesModule,
     DashboardModule,
     ReportsModule,
+    SyncModule,
     RealtimeModule,
     HealthModule,
     SeedModule,

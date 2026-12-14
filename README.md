@@ -109,6 +109,32 @@ src/
 * **History never changes** — order lines snapshot name/price/category/printer,
   waiter commission % is snapshotted at payment, stock has an append-only ledger.
 
+## Work without the internet
+
+The desktop program ([BurgutPos-desktop](../BurgutPos-desktop)) keeps a copy of the
+database on every till. The copy is run by **this same API** with `SYNC_ROLE=device`;
+the site runs it with the default `SYNC_ROLE=server` and needs no setting.
+
+| | |
+| --- | --- |
+| The server is there | Everybody — the site and every till — works with the one database of the server. Each till's copy follows it: triggers write every change into `sync_log`, the copy takes them in commit order (`/api/sync/feed`). |
+| It is not | The till goes on with its own copy: orders, payments, receipts, expenses, the shift. The menu, staff, settings and reports of other days are read-only there (`OFFLINE_READONLY`). New rows get ids from the till's own block, orders get numbers like `A-12` — nothing can collide. |
+| Tills see each other | One of them leads (the one that saw the server last) and the others work on its copy, so a table is one table for all of them. Any of them can go on alone at any moment (`sync/island`). |
+| It is back | Every till sends what people did, action by action, in one transaction per batch (`server/offline-merge.service.ts`). The work of each till is merged once, however many times and by whichever till it is brought (`sync_marks`). |
+
+What two people did differently is never dropped silently. Both orders of one table stay;
+a payment beats a cancellation; dishes for a bill closed elsewhere become an extra order at
+the table; stock moves by differences and may go below zero. Everything a manager should
+look at is in «Расхождения» (`sync_conflicts`).
+
+* A till is linked by the sign-in of somebody who may change the settings
+  (`POST /api/sync/devices`); it is taken off the list in «Настройки → Компьютеры».
+* `npm run test:offline` runs a server and several tills against a scratch PostgreSQL
+  (`TEST_DB_PORT`; the superuser `postgres` without a password) with lines that break — including a
+  randomised day (`STORM_SEED`, `STORM_STEPS`).
+* A new table, or a column that a till may write, has to be added to `SYNC_TABLES`
+  (`modules/sync/sync.constants.ts`) and to the merge.
+
 ## Business rules (short)
 
 | Area | Rule |

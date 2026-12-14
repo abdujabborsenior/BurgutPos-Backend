@@ -32,6 +32,8 @@ export const AuditAction = {
   RoleDelete: 'role.delete',
   SettingsUpdate: 'settings.update',
   RecordDelete: 'record.delete',
+  DeviceAdd: 'device.add',
+  DeviceRemove: 'device.remove',
 } as const;
 
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
@@ -64,6 +66,8 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = labels({
   'role.delete': 'Удаление роли',
   'settings.update': 'Изменение настроек',
   'record.delete': 'Удаление навсегда',
+  'device.add': 'Подключение компьютера',
+  'device.remove': 'Отключение компьютера',
 });
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS) as AuditAction[];
