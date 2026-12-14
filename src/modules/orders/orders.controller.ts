@@ -50,8 +50,8 @@ export class PosController {
 
   @Get('board')
   @RequirePermissions(Permission.PosAccess)
-  board() {
-    return this.orders.board();
+  board(@CurrentUser() actor: AuthUser) {
+    return this.orders.board(actor);
   }
 
   @Get('counters')
@@ -97,7 +97,7 @@ export class OrdersController {
     return this.orders.list(query, actor);
   }
 
-  /** A colleague's order needs «Управление чужими столами», «Просмотр заказа» or the reports. */
+  /** A colleague's order needs «Управление чужими столами» or the reports. */
   @Get(':id')
   @RequireAnyPermission(Permission.PosAccess, Permission.ReportsView)
   getOne(
@@ -105,6 +105,16 @@ export class OrdersController {
     @CurrentUser() actor: AuthUser,
   ) {
     return this.orders.getForViewer(id, actor);
+  }
+
+  /** «Просмотр заказа»: the contents; the sums only of one's own order. */
+  @Get(':id/preview')
+  @RequirePermissions(Permission.PosAccess)
+  preview(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ) {
+    return this.orders.preview(id, actor);
   }
 
   /** «История сервиса» — who did what with the order, oldest first. */

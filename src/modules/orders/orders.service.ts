@@ -80,12 +80,21 @@ import type { Order } from './entities/order.entity';
 import type { Payment } from './entities/payment.entity';
 import { calculateOrderTotals, serviceChargePercent } from './order-calculator';
 import { buildOrderHistory, type OrderHistoryEvent } from './order-history';
+import {
+  type OrderOwner,
+  ownsOrder,
+  seesOrderMoney,
+  withoutMoney,
+} from './order-money';
 import { OrderCountersRepository } from './repo/order-counters.repository';
 import { OrderItemsRepository } from './repo/order-items.repository';
 import { OrderPrintsRepository } from './repo/order-prints.repository';
 import { OrdersRepository } from './repo/orders.repository';
 import { PaymentsRepository } from './repo/payments.repository';
-import { TableDraftsService } from './table-drafts.service';
+import {
+  TableDraftsService,
+  type TableDraftView,
+} from './table-drafts.service';
 
 const userRef = (user: { id: number; fullName: string } | null | undefined) =>
   user ? { id: user.id, fullName: user.fullName } : null;
@@ -125,7 +134,8 @@ export class OrdersService {
 
   // ───────────────────────────── Board & lists ─────────────────────────────
 
-  async board() {
+  /** A colleague's sums are left out: see `order-money.ts`. */
+  async board(actor: AuthUser) {
     const [halls, openOrders, drafts] = await Promise.all([
       this.halls.activeHallsWithTables(),
       this.orders.findOpenTableOrders(),
@@ -146,7 +156,7 @@ export class OrdersService {
       id: order.id,
       number: order.number,
       createdAt: order.createdAt,
-      total: order.total,
+      total: seesOrderMoney(order, actor) ? order.total : null,
       guests: order.guests,
       itemsCount: counts.get(order.id)?.items ?? 0,
       removedCount: counts.get(order.id)?.removed ?? 0,
@@ -155,6 +165,16 @@ export class OrdersService {
       waiter: userRef(order.waiter),
       lock: this.lockView(order),
     });
+    const draftView = (draft: TableDraftView | undefined) =>
+      draft
+        ? {
+            ...draft,
+            total:
+              actor.isSuperadmin || draft.user.id === actor.id
+                ? draft.total
+                : null,
+          }
+        : null;
     return halls.map((hall) => ({
       id: hall.id,
       name: hall.name,
@@ -170,7 +190,7 @@ export class OrdersService {
           otherOrders: others.map(view),
           // «Стол занят — оформляется заказ»: someone is putting a new order
           // together here and has not sent it yet.
-          draft: order ? null : (drafts.get(table.id) ?? null),
+          draft: order ? null : draftView(drafts.get(table.id)),
         };
       }),
     }));
@@ -190,56 +210,86 @@ export class OrdersService {
 
   async list(query: OrderListQueryDto, actor: AuthUser) {
     const range = optionalDateRange(query);
+    const waiterId = query.mine ? actor.id : query.waiterId;
+    // Their own orders only (or the superadmin): every sum may be shown.
+    const seesAll = actor.isSuperadmin || waiterId === actor.id;
     const { items, total, sum } = await this.orders.list({
       page: query.page,
       limit: query.limit,
       search: query.search,
       status: query.status,
       type: query.type,
-      waiterId: query.mine ? actor.id : query.waiterId,
+      waiterId,
       from: range.from,
       until: range.until,
       dateField: 'createdAt',
       timeZone: this.timeZone,
-      sortBy: query.sortBy,
+      // Sorted by sum, the rows would tell whose bill is the bigger one.
+      sortBy: query.sortBy === 'total' && !seesAll ? 'createdAt' : query.sortBy,
       sortOrder: query.sortOrder ?? 'DESC',
     });
     const counts = await this.orders.lineCounts(items.map((order) => order.id));
     return {
       ...paginated(
-        items.map((order) =>
-          this.toListView(
+        items.map((order) => {
+          const view = this.toListView(
             order,
             counts.get(order.id) ?? { items: 0, removed: 0 },
-          ),
-        ),
+          );
+          return seesOrderMoney(order, actor) ? view : withoutMoney(view);
+        }),
         total,
         query.page,
         query.limit,
       ),
-      sum,
+      sum: seesAll ? sum : null,
     };
   }
 
   /**
-   * An order as one employee may see it: their own (as its waiter or
-   * creator), anyone's with «Управление чужими столами», «Просмотр заказа» or
-   * the reports. A waiter without these never sees a colleague's bill.
+   * The whole order, money included: their own (as its waiter or creator),
+   * anyone's with «Управление чужими столами» (they take the payment) or the
+   * reports. «Просмотр заказа» alone gives the contents without the bill —
+   * see `preview`.
    */
   async getForViewer(id: number, actor: AuthUser) {
     const order = await this.getDetail(id);
-    const owns =
-      order.waiter?.id === actor.id ||
-      (order.waiter === null && order.createdBy?.id === actor.id);
+    this.assertCanRead(
+      {
+        waiterId: order.waiter?.id ?? null,
+        createdById: order.createdBy?.id ?? null,
+      },
+      actor,
+    );
+    return order;
+  }
+
+  /**
+   * «Просмотр заказа»: what is on the table, without opening the order. The
+   * prices come only to the one it belongs to and to the superadmin — anyone
+   * else looks at a colleague's dishes, not at the bill.
+   */
+  async preview(id: number, actor: AuthUser) {
+    const order = await this.orders.findDetailed(id);
+    if (!order) throw new NotFoundException(t('Заказ не найден'));
     if (
-      !owns &&
-      !hasPermission(actor, Permission.OrdersManageAll) &&
-      !hasPermission(actor, Permission.OrdersPreview) &&
-      !hasPermission(actor, Permission.ReportsView)
+      !ownsOrder(order, actor) &&
+      !hasPermission(actor, Permission.OrdersPreview)
     ) {
       throw new ForbiddenException(t('Это заказ другого официанта'));
     }
-    return order;
+    const items = await this.items.findByOrder(id);
+    const view = this.toListView(order, this.countLines(items));
+    const lines = items.map((item) => this.toItemView(item));
+    const servicePercent = order.servicePercent;
+    if (seesOrderMoney(order, actor)) {
+      return { ...view, servicePercent, items: lines };
+    }
+    return {
+      ...withoutMoney(view),
+      servicePercent,
+      items: lines.map((line) => ({ ...line, price: null, total: null })),
+    };
   }
 
   /** «История сервиса»: what happened to the order, oldest first. */
@@ -657,6 +707,8 @@ export class OrdersService {
   async recordReceiptPrint(orderId: number, actor: AuthUser) {
     const order = await this.orders.findById(orderId);
     if (!order) throw new NotFoundException(t('Заказ не найден'));
+    // The answer is the whole order with its sums.
+    this.assertCanRead(order, actor);
     if (order.status !== OrderStatus.Paid) {
       throw new ConflictException(
         t('Чек печатается только для оплаченного заказа'),
@@ -1486,11 +1538,19 @@ export class OrdersService {
   /** Waiters work only with their own orders unless allowed to manage all. */
   private assertCanModify(order: Order, actor: AuthUser): void {
     if (hasPermission(actor, Permission.OrdersManageAll)) return;
-    const ownsOrder =
-      order.waiterId === actor.id ||
-      (order.waiterId === null && order.createdById === actor.id);
-    if (!ownsOrder)
+    if (!ownsOrder(order, actor))
       throw new ForbiddenException(t('Это заказ другого официанта'));
+  }
+
+  /** Who gets the whole order with its money (reading it, not changing it). */
+  private assertCanRead(order: OrderOwner, actor: AuthUser): void {
+    if (
+      !ownsOrder(order, actor) &&
+      !hasPermission(actor, Permission.OrdersManageAll) &&
+      !hasPermission(actor, Permission.ReportsView)
+    ) {
+      throw new ForbiddenException(t('Это заказ другого официанта'));
+    }
   }
 
   private async resolveWaiter(requested: number | undefined, actor: AuthUser) {
@@ -1582,6 +1642,40 @@ export class OrdersService {
     };
   }
 
+  private countLines(items: OrderItem[]) {
+    return {
+      items: items
+        .filter((item) => item.status === OrderItemStatus.Active)
+        .reduce((sum, item) => sum + item.quantity, 0),
+      removed: items.filter((item) => item.status === OrderItemStatus.Cancelled)
+        .length,
+    };
+  }
+
+  private toItemView(item: OrderItem) {
+    return {
+      id: item.id,
+      dishId: item.dishId,
+      name: item.name,
+      categoryName: item.categoryName,
+      printerId: item.printerId,
+      printerName: item.printerName,
+      unit: item.unit,
+      price: item.price,
+      quantity: item.quantity,
+      total: item.total,
+      comment: item.comment,
+      takeaway: item.takeaway,
+      status: item.status,
+      createdAt: item.createdAt,
+      createdBy: userRef(item.createdBy),
+      cancelledAt: item.cancelledAt,
+      cancelledBy: userRef(item.cancelledBy),
+      cancelReason: item.cancelReason,
+      stockReturned: item.stockReturned,
+    };
+  }
+
   private toDetailView(
     order: Order,
     items: OrderItem[],
@@ -1589,14 +1683,7 @@ export class OrdersService {
     prints: OrderPrint[],
   ) {
     return {
-      ...this.toListView(order, {
-        items: items
-          .filter((item) => item.status === OrderItemStatus.Active)
-          .reduce((sum, item) => sum + item.quantity, 0),
-        removed: items.filter(
-          (item) => item.status === OrderItemStatus.Cancelled,
-        ).length,
-      }),
+      ...this.toListView(order, this.countLines(items)),
       discountType: order.discountType,
       discountValue: order.discountValue,
       servicePercent: order.servicePercent,
@@ -1611,27 +1698,7 @@ export class OrdersService {
       reopenedBy: userRef(order.reopenedBy),
       reopenReason: order.reopenReason,
       updatedAt: order.updatedAt,
-      items: items.map((item) => ({
-        id: item.id,
-        dishId: item.dishId,
-        name: item.name,
-        categoryName: item.categoryName,
-        printerId: item.printerId,
-        printerName: item.printerName,
-        unit: item.unit,
-        price: item.price,
-        quantity: item.quantity,
-        total: item.total,
-        comment: item.comment,
-        takeaway: item.takeaway,
-        status: item.status,
-        createdAt: item.createdAt,
-        createdBy: userRef(item.createdBy),
-        cancelledAt: item.cancelledAt,
-        cancelledBy: userRef(item.cancelledBy),
-        cancelReason: item.cancelReason,
-        stockReturned: item.stockReturned,
-      })),
+      items: items.map((item) => this.toItemView(item)),
       payments: payments.map((payment) => ({
         id: payment.id,
         method: {
